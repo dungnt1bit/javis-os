@@ -2538,18 +2538,23 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
 .ws-id .agent-avatar { flex:none; }
 @media (max-width:1200px) { .ws-right { width:310px; } }
 /* Hàng nút đứng trước tiêu đề trong DOM; icon nhỏ và tên luôn cùng một dòng. */
+/* 2026-11-26 (owner: "có nút cộng là hội thoại mới rồi... chỉ cần hiện cái ghim"): wherever the phone header shows
+   its + (same 860px breakpoint as .new-chat-btn above), the bar drops its own "New conversation" button and the
+   documents button shrinks to the paperclip, so the bar is one row: list toggle, paperclip, panel toggle at the right
+   edge. workspace.js points the header + at this page's new conversation while the page is open. */
+@media (max-width:860px) {
+  .ws-bar { flex-wrap:nowrap; gap:6px; }
+  .ws-bar #wsNewChat { display:none; }
+  .ws-bar #wsFiles { padding-left:9px; padding-right:9px; }
+  .ws-bar #wsFiles .ws-files-lbl { display:none; }
+}
 @media (max-width:600px) {
   .ws-right { width:min(350px,90vw); }
-  .ws-bar { flex-wrap:wrap; gap:8px 6px; }
   /* Lúc hỏng, câu báo lỗi và nút Thử lại được nhồi vào chính ô tên (xem veLoi trong
      workspace.js). Chen cạnh cái tên trên màn hẹp thì câu lỗi bị cắt giữa chữ và chữ trên nút
      bẻ làm hai dòng, nên cho cả hai xuống một dòng riêng. */
   .ws-id .ws-err { flex:1 0 100%; }
   .ws-id #wsRetry { flex:none; }
-  /* Dòng riêng thì "Hội thoại mới" không phải co chữ hay bẻ dòng để chen vào nữa. */
-  #wsNewChat { font-size:12px; white-space:nowrap; }
-  /* Nút mở cột phải dạt về mép phải, cân với nút mở cột trái ở đầu dòng. */
-  #wsRightBtn { margin-left:auto; }
 }
 @media (prefers-reduced-motion:reduce) { .agent-avatar *, .agent-avatar svg { animation:none!important; transition:none!important; } }
 
@@ -3099,6 +3104,16 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
 }
 #voiceCard .vc-mismatch .gcard-btn { width: auto; flex: none; }
 @media (prefers-reduced-motion: reduce) { #voiceCard .vc-saved { transition: none; } }
+/* Mic and speaker of a call, each beside its test (audio-devices.js, 26/11/2026): readable text and finger-sized
+   controls, as the owner asks of every new screen (16px text, 48px tap targets). */
+#voiceCard .vc-dev .vc-lblcol { padding-top: 12px; }
+#voiceCard .vc-dev .qs-lbl { font-size: 16px; }
+#voiceCard .vc-dev .vc-sub { font-size: 16px; line-height: 1.4; }
+#voiceCard .vc-dev .v2-voice-row > select,
+#voiceCard .vc-dev .v2-voice-row > .gcard-btn { min-height: 48px; font-size: 16px; }
+/* Both test buttons one width, so the two lists end on the same edge ("Test speaker" is the longest label). */
+#voiceCard .vc-dev .v2-voice-row > .gcard-btn { min-width: 8.5em; }
+@media (max-width: 700px) { #voiceCard .vc-dev .vc-lblcol { padding-top: 8px; } }   /* label above, as the rows around */
 
 /* ---- Trang Kênh Admin (0.85.0): mỗi kênh một tab ----
    Một cột, rộng tối đa 620px: đây là trang cài đặt, phải đọc được trên điện thoại. Thanh tab cuộn
