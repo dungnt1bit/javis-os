@@ -1313,10 +1313,7 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
 .conn-chip.conn-fix { border-color: var(--danger-line); color: var(--red); background: var(--danger-wash); }
 .conn-chip.conn-fix:hover { background: var(--danger-wash); }
 .conn-chip .cstar { color: var(--warn-ink); }
-/* Khối B: nhóm Google một cửa + wizard từng bước + kéo thả JSON + dùng lại key */
-.gico { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px;
-  border-radius: 9px; background: #fff; color: #4285f4; font-weight: 800; font-size: 21px;
-  font-family: Arial, sans-serif; }
+/* Khối B: wizard từng bước + kéo thả JSON + dùng lại key */
 .conn-steps { margin: 4px 0 10px; padding-left: 22px; display: flex; flex-direction: column; gap: 9px;
   font-size: 13.5px; line-height: 1.5; }
 .conn-steps li::marker { color: var(--accent); font-weight: 700; }
@@ -2128,6 +2125,10 @@ body.has-rail .hud { margin-left: var(--rail-w); width: calc(100% - var(--rail-w
   font-family: var(--font); font-size: 13px; font-weight: 700; white-space: nowrap; }
 .ws-seg button:hover { color: var(--accent); border-color: var(--accent); }
 .ws-seg button.on { color: var(--accent); border-color: #7d532d; background: rgba(255, 122, 60, .12); }
+/* 2026-11-27: red dot on the tab that holds an unread chat (workspace.js veTabUnread). In the folded strip the label is
+   gone, so the dot sits on the button's corner. */
+.ws-seg button { position: relative; }
+.wspage.ws-mini .ws-tab-unread { position: absolute; top: 3px; right: 3px; }
 .ws-search, .ws-group { width: 100%; box-sizing: border-box; padding: 7px 9px; border-radius: 9px;
   border: 1px solid var(--border); background: none; color: var(--text); font-family: var(--font);
   font-size: 13px; }
