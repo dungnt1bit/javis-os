@@ -84,6 +84,7 @@ _record_boot_version = update_state.record_boot_version
 _update_outcome = update_state.update_outcome
 import git_brain
 import backup_github   # brain backup on the signed-in GitHub account (20/11/2026)
+import backup_alert   # bell notice when the GitHub brain sync keeps failing (#1928)
 import engine
 import vision_input
 import borrowed_eyes   # mắt mượn: bộ não khác xem hộ ảnh khi model của bot không xem được (0.94.0)
@@ -95,6 +96,7 @@ import sdk_update      # same daily tick: the claude-agent-sdk package moves to 
 import agy_update      # cùng việc đó cho Antigravity CLI: `agy update` hằng ngày (0.137.0)
 import claude_models   # model Claude LIVE cho provider anthropic-cli (hỏi bằng API key, nếu có)
 import winproc         # chạy lệnh con câm lặng trên Windows (không nháy console đen)
+import windows_watchdog  # the Windows watchdog follows the autostart switch (2026-11-27)
 import md_repair       # chữa file .md bị vòng lưu WYSIWYG của bản <= 0.33.3 làm hỏng
 import terminal        # tab Code: pseudo-terminal thật trong dashboard (pty trên POSIX, ống trên Windows)
 import coding_store    # trang Coding: phiên gắn repo nào, nhánh nào, worktree nào, mức quyền nào
@@ -110,6 +112,7 @@ import plan_limits     # the plan's 5-hour and weekly meters (side work pauses n
 import plan_accounts   # 0.353.0: several accounts on one subscription plan card (Codex, Grok, Claude Code)
 import adv_keys   # gateway lists: Advanced API key (OpenAI route) and Claude Compatible (Anthropic route)
 import muse       # Muse (Meta, muse.ai) through Muse Gateway, tools through text (owner 26/11/2026)
+import provider_presets   # one-tap sellers (Kimi Code, GLM, MiniMax...) for the two gateway cards (29/11/2026)
 import mcp_store
 import mcp_client
 import mcp_catalog
@@ -216,6 +219,7 @@ import avatar_upload   # ảnh đại diện tự tải lên của trợ lý và
 import agent_tags   # tag của agent (0.100.0): nhiều tag, nhóm cũ thành một tag
 import cli_autoinstall   # trạng thái agy/grok do container Docker tự cài (0.85.1)
 import agent_assets      # tài liệu & link gắn vào MỘT trợ lý (lưu trong frontmatter agent)
+import agent_recall      # an assistant's memory loaded by search instead of whole (2026-11-27)
 import workflow_chat     # persona_cua_phien: kênh agent:/workflow: đổi cách _do_turn chạy lượt
 import javis_core        # Javis Core (0.185.0): system assistant pinned in every brain
 import main_prompt_rendering  # pure shared prompt blocks; no live reads
@@ -2648,14 +2652,15 @@ def _routing_key_fields() -> dict:
 
 
 def _routing_defaults() -> dict:
-    """Each provider's starting config (spec 2.4.2): plan and CLI cards run the provider's own default model with no
-    reasoning parameter; an API card runs the first model this app ships for it (OpenRouter: the free auto-pick)."""
+    """Each provider's starting config (spec 2.4.2): plan and CLI cards run the provider's own default model; an API
+    card runs the first model this app ships for it (OpenRouter: the free auto-pick). Every card starts at
+    model_routing.DEFAULT_LEVEL ("high" since 29/11/2026; a model without reasoning levels still runs as "off")."""
     out = {}
     for p in PROVIDER_DEFS:
         model = ""
         if p["kind"] == "api" and p["id"] != "openrouter":
             model = (p.get("default_models") or [""])[0]
-        out[p["id"]] = {"model": model, "reasoning": "off"}
+        out[p["id"]] = {"model": model, "reasoning": model_routing.DEFAULT_LEVEL}
     return out
 
 
@@ -2789,11 +2794,15 @@ def _providers_view(cfg):
             item["cai_lenh"] = "npm install -g @openai/codex"
             item["cli_env"] = "JAVIS_CODEX_BIN"
             item["docker"] = deploy_info.deploy_mode() == "docker"
+        if p["id"] in adv_keys.PROVIDERS:
+            # Sellers the page offers as one tap (fills name and address; the owner pastes the key).
+            item["presets"] = provider_presets.for_card(p["id"])
         if p["id"] == muse.PROVIDER:
             # The gateway's accounts and whether it answers, from a short-lived copy: this runs inside the request
             # that draws the page, so it never waits on the network (the page asks /provider/muse/status after).
             item["muse"] = muse.cached_view(m)
             item["muse_base"] = str(m.get("muse_base") or "")   # the address saved on this page, "" = default
+            item["muse_models"] = muse.typed_models(m)   # model names the owner typed (#1945), shown in the box
         if p["id"] == "grok-cli":
             _k = grok_cli.auth_status()
             item["cli_found"] = bool(grok_cli.find_grok_cli())
@@ -3975,9 +3984,11 @@ def _chat_provider(mcfg):
 def _chat_reasoning(mcfg, prov) -> str:
     """Effort of the card a chat turn runs on (0.350.0: effort belongs to each card, MAIN's mirrors `reasoning`)."""
     if prov == model_routing.main_provider(mcfg):
-        return _reasoning_level(mcfg)
-    r = model_routing.profile(mcfg, prov).get("reasoning")
-    return r if r in engine.REASONING_LEVELS else "off"
+        r = (mcfg or {}).get("reasoning")
+        if r in engine.REASONING_LEVELS:
+            return r
+        # No mirror yet (settings written by hand or by a test): the card's own level, before the default.
+    return model_routing.level_or_default(model_routing.profile(mcfg, prov).get("reasoning"))
 
 
 def _session_reasoning(mcfg, row, prov) -> str:
@@ -3988,7 +3999,7 @@ def _session_reasoning(mcfg, row, prov) -> str:
     2. The chat's own effort (`pinned_reasoning`, set by the effort chip of that chat window). One window never
        changes another, and an assistant's chat never rewrites the assistant's own setting.
     3. An assistant's chat: the level pinned for chatting with that assistant (27/11/2026, the last level picked in
-       any chat with it), else the assistant's own level (default medium). A Javis Core chat: Javis Core's level.
+       any chat with it), else the assistant's own level (default high). A Javis Core chat: Javis Core's level.
     4. Otherwise the effort of the card the turn runs on."""
     row = row or {}
     prov = str(prov or "")
@@ -6219,15 +6230,15 @@ def _api_label(prov):
             "muse": "Muse"}.get(prov, prov)
 
 def _reasoning_level(mcfg):
-    r = (mcfg or {}).get("reasoning", "off")
-    return r if r in engine.REASONING_LEVELS else "off"
+    return model_routing.level_or_default((mcfg or {}).get("reasoning"))
 
 
 # 0.193.0 (owner, 16/10/2026: "agent hiện tại không lựa chọn được mức suy luận, cần bổ sung ngay và mặc định là trung
 # bình"): each assistant keeps its own reasoning level in its frontmatter (`reasoning`), used by its chat and its team
 # turns. An assistant that never set one thinks at "medium" there, not at the main chat's level. A workflow step uses
 # the level only when the assistant set one (#1302, see _agent_own_reasoning).
-AGENT_REASONING_DEFAULT = "medium"
+# 29/11/2026 (owner: "các mức suy luận mặc định để high"): the default is now "high", like every other default level.
+AGENT_REASONING_DEFAULT = model_routing.DEFAULT_LEVEL
 
 
 def _agent_reasoning(meta) -> str:
@@ -6767,6 +6778,8 @@ def claude_status(refresh: bool = False):
     try:
         d["auth_runs_on"] = claude_auth.runs_on()
         d["auth_connectors"] = d["auth_runs_on"] == "login"
+        # 2026-11-28 (owner): Connect Claude signs in fully first, then adds the token as the backup.
+        d["auth_login_first"] = claude_auth.login_then_token()
     except Exception as e:  # noqa: BLE001 - the card still draws without the line
         print(f"[claude status] connectors: {type(e).__name__}: {e}", file=sys.stderr)
     return d
@@ -6843,6 +6856,12 @@ async def _reply_lang_to_profile():
 
 
 @app.on_event("startup")
+async def _drop_staff_request_store():
+    """The staff contact was removed on 2026-11-28: its store of customers' questions goes with it (chatbot_store)."""
+    await asyncio.to_thread(chatbot_store.drop_staff_request_store)
+
+
+@app.on_event("startup")
 async def _prime_kept_values():
     """Read once, on a worker thread, what the event loop asks for from its first request on (kept.py): the settings
     signature, the default brain folder, the pack and plugin signatures, the MCP catalog, the hub token, the bot and
@@ -6891,9 +6910,14 @@ async def _routing_migrate_on_start():
     def _run():
         with cfgmod._SETTINGS_LOCK:
             cfg = cfgmod.read_settings()
-            if _routing_migrate(cfg):
+            moved = _routing_migrate(cfg)
+            raised = model_routing.raise_default_reasoning(cfg.setdefault("model", {}))
+            if moved or raised:
                 cfgmod.write_settings(cfg)
+            if moved:
                 print("[routing] settings moved to the 0.350.0 usage order", file=sys.stderr)
+            if raised:
+                print(f"[routing] default reasoning raised to {model_routing.DEFAULT_LEVEL} once", file=sys.stderr)
     try:
         await asyncio.to_thread(_run)
     except Exception as e:  # noqa: BLE001 - routing still works on the old fields until the next start
@@ -7377,6 +7401,12 @@ def claude_login_code(code: str = Form("")):
 def _claude_main_signed_in():
     """The main Claude account just signed in, by a pasted code or in the browser on its own."""
     claude_cli._LOGIN["finalized"] = True
+    try:   # 2026-11-28: the "no backup token" bell counts from this sign-in, and may ring once for it
+        cfg = cfgmod.read_settings()
+        claude_auth.backup_state_reset(cfg.setdefault("model", {}), since=time.time())
+        cfgmod.write_settings(cfg)
+    except Exception as e:  # noqa: BLE001 - the sign-in itself already succeeded
+        print(f"[claude login] backup state: {type(e).__name__}: {e}", file=sys.stderr)
     warm_pool.POOL.drop_kind("claude")   # 0.387.0: a warm `claude` keeps the login it started with
     # Vừa đăng nhập xong: đèn báo não phải xanh NGAY, không chờ vòng probe 10 phút
     # (banner 'chưa kết nối Model AI' treo sau khi đã kết nối là lỗi khách báo 27/08).
@@ -7425,6 +7455,7 @@ def _claude_token_save(raw) -> dict:
     m["claude_oauth_token"] = tok
     m["claude_oauth_token_at"] = int(time.time())
     m["claude_auth"] = claude_auth.TOKEN
+    claude_auth.backup_state_reset(m)
     cfgmod.write_settings(cfg)
     claude_cli.auth_quen_cache()
     warm_pool.POOL.drop_kind("claude")
@@ -7472,6 +7503,43 @@ def _claude_account_tokens_soon() -> None:
             dedup=f"claude-token-soon:{a['id']}:{time.strftime('%Y-%m-%d')}")
 
 
+def _claude_backup_soon() -> None:
+    """Connect Claude signs in fully first and adds the token second (owner, 2026-11-28). An owner who stopped after
+    step 1 runs on a login with nothing behind it: one bell notice per sign-in, a while after it, says how to add the
+    token. Called by connect_health's probe, which runs every few minutes. Settings are written only when the state
+    changes (first seen missing, notice sent), never on a plain probe."""
+    cfg = cfgmod.read_settings()
+    m = cfg.get("model") or {}
+    if not claude_auth.login_then_token() or not claude_auth.backup_missing(cfg) or m.get(claude_auth.BACKUP_REMINDED):
+        return
+    if not m.get(claude_auth.BACKUP_SINCE):   # a login from before this check (or made in a terminal): count from now
+        cfg.setdefault("model", {})[claude_auth.BACKUP_SINCE] = int(time.time())
+        cfgmod.write_settings(cfg)
+        return
+    key = claude_auth.backup_remind_key(cfg)
+    if not key:
+        return
+    cfg.setdefault("model", {})[claude_auth.BACKUP_REMINDED] = True
+    cfgmod.write_settings(cfg)
+    inbox.add(localefmt.chu(
+        "Claude Code đang chạy bằng phiên đăng nhập claude.ai mà chưa có token dự phòng. Phiên này hết hạn là bot và "
+        "việc nền dừng lại. Vào trang Models, thẻ Claude Code, bấm Lấy token dự phòng (claude.ai đã đăng nhập sẵn, chỉ "
+        "cần bấm Authorize).",
+        "Claude Code runs on its claude.ai sign-in with no backup token. When that sign-in runs out, bots and "
+        "background work stop. On the Models page, Claude Code card, click Get the backup token (claude.ai is already "
+        "signed in, just click Authorize)."),
+        kind="system", source="engine", level="important", dedup=key)
+
+
+def _claude_probe_checks() -> None:
+    """connect_health.on_probe: every check of the Claude card's own that runs with the engine probe."""
+    for fn in (_claude_account_tokens_soon, _claude_backup_soon):
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 - one missed notice never stops the other
+            print(f"[claude probe] {fn.__name__}: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 @app.post("/claude/token")
 def claude_token_save(token: str = Form("")):
     """A token pasted on the card (made by `claude setup-token` on any machine)."""
@@ -7488,6 +7556,7 @@ def _claude_token_forget() -> bool:
         return False
     m["claude_oauth_token"] = ""
     m["claude_oauth_token_at"] = 0
+    claude_auth.backup_state_reset(m)
     if claude_auth.che_do(cfg) == claude_auth.TOKEN:
         m["claude_auth"] = claude_auth.SUBSCRIPTION
     cfgmod.write_settings(cfg)
@@ -8371,6 +8440,9 @@ async def settings_set(section: str = Form(...), data: str = Form("{}")):
         # javis_plan for the API brains (plan_tool.py): the "+" menu of the composer switches it on and off.
         if "plan_tool" in patch:
             cfg.setdefault("chat", {})["plan_tool"] = bool(patch["plan_tool"])
+        # The tool trail under answers on Telegram, Zalo and the other owner chat channels (issue #1893).
+        if "tool_trace" in patch:
+            cfg.setdefault("chat", {})["tool_trace"] = bool(patch["tool_trace"])
     elif section == "general":
         if "workspace_name" in patch:
             cfg["workspace_name"] = patch["workspace_name"] or "Javis OS"
@@ -8813,6 +8885,9 @@ def _do_backup(brain: str = "") -> dict:
         "conflicts": (res.get("conflicts") or [])[:20], "restored": bool(res.get("restored")),
         "error": (res.get("error") or "")[:200],
     }
+    # Failures in a row ring the bell once a day (#1928): a status line on the Self-learning page alone let a backup
+    # stay broken for weeks unnoticed.
+    backup_alert.record(cfg["backup"], res)
     cfgmod.write_settings(cfg)
     return res
 
@@ -9197,7 +9272,8 @@ async def _fetch_provider_models(provider, m):
     if provider == "anthropic-compat":
         return await _anthropic_compat_models(m)
     if provider == muse.PROVIDER:
-        return [muse.MODEL]   # the gateway serves one model
+        # What the gateway lists on /v1/models, its default first (#1945); only the default when it cannot be read.
+        return await asyncio.to_thread(muse.models, m) if muse.connected(m) else [muse.MODEL]
     if provider == "ollama":
         key = m.get("ollama_key")
         if not key:
@@ -10873,6 +10949,187 @@ def _agent_memory(brain, slug):
         return f.read_text(encoding="utf-8") if f.exists() else ""
     except Exception:
         return ""
+
+
+# ---- Agent recall (2026-11-27, docs/superpowers/specs/2026-11-27-agent-recall-design.md) ----
+# A large assistant memory is no longer preloaded whole: its rules and a map go in the system prompt, the passages that
+# match a message ride at the head of that message, and `javis_recall` searches the rest. Memory under
+# agent_recall.min_chars() is loaded whole as before. Any failure here loads the whole memory (fail-open).
+_AGENT_RECALL = None
+_AGENT_RECALL_NOTE = (
+    "\nYour long-term memory and attached documents are searchable. Only the text above is always loaded; the notes "
+    "that match a message arrive at the top of that message under [RECALLED MEMORY]. To look up anything else, call "
+    "`javis_recall` (op=search, agent=`{slug}`, query=...). Search before you say you do not know or do not remember "
+    "something about this role.\n")
+
+
+def _agent_recall_engine():
+    global _AGENT_RECALL
+    if _AGENT_RECALL is None:
+        _AGENT_RECALL = agent_recall.AgentRecall(cfgmod.STATE_DIR)
+    return _AGENT_RECALL
+
+
+def _agent_recall_scope(brain, slug) -> str:
+    return f"{_brain_key(brain)}::{slug}"
+
+
+def _agent_recall_documents(brain, meta) -> list:
+    """(source id, path) of each attached text document of an assistant, files inside an attached folder included
+    (bounded). Paths go through the brain's serving fence; one that leaves it is skipped."""
+    out = []
+    try:
+        files = agent_assets.doc(meta or {}).get("files") or []
+    except Exception:  # noqa: BLE001
+        return out
+    for item in files:
+        rel = str(item.get("path") or "").strip()
+        if not rel:
+            continue
+        try:
+            target = _safe_serve_path(brain, rel)
+        except Exception:  # noqa: BLE001 - outside the brain or gone
+            continue
+        if rel.endswith("/") and target.is_dir():
+            n = 0
+            for f in sorted(target.rglob("*")):
+                if n >= agent_recall.FOLDER_FILES_MAX:
+                    break
+                if (f.is_file() and f.suffix.lower() in PROJECT_GHIM_DUOI
+                        and not any(part.startswith(".") for part in f.relative_to(target).parts)):
+                    out.append((rel + f.relative_to(target).as_posix(), f))
+                    n += 1
+        elif target.is_file() and target.suffix.lower() in PROJECT_GHIM_DUOI:
+            out.append((rel, target))
+    return out
+
+
+def _agent_recall_prepare(brain, slug, memory_text=None, meta=None):
+    """The assistant's prepared recall (agent_recall.Prepared), or None when recall is off or anything failed."""
+    if not agent_recall.enabled():
+        return None
+    try:
+        if meta is None:
+            meta = _read_md(_agents_dir(brain) / f"{slug}.md")[0]
+        if memory_text is None:
+            memory_text = _agent_memory(brain, slug)
+        return _agent_recall_engine().prepare(_agent_recall_scope(brain, slug), memory_text,
+                                              _agent_recall_documents(brain, meta))
+    except Exception as _e:  # noqa: BLE001 - recall is an optimisation: the whole memory is the safe fallback
+        print(f"[agent recall] {slug}: {type(_e).__name__}: {_e}", file=sys.stderr)
+        return None
+
+
+def _agent_recall_block(brain, slug, query) -> str:
+    """The [RECALLED MEMORY] block for one message to assistant `slug`, followed by a blank line; "" when nothing
+    matches, the memory is small, or anything failed."""
+    prep = _agent_recall_prepare(brain, slug)
+    if prep is None or not prep.indexed:
+        return ""
+    try:
+        block, _hits = _agent_recall_engine().recall(prep, query)
+    except Exception as _e:  # noqa: BLE001
+        print(f"[agent recall] {slug}: {type(_e).__name__}: {_e}", file=sys.stderr)
+        return ""
+    # The receipt of the turn: what was loaded against what a whole preload would have cost.
+    print(f"[agent recall] {slug}: {len(_hits)} passages, {len(block):,} chars recalled, "
+          f"{len(prep.memory_text):,} in the prompt, memory {prep.plan.total_chars:,}", file=sys.stderr)
+    _agent_recall_enrich_soon()
+    return (block + "\n\n") if block else ""
+
+
+def _agent_recall_query(store, conv_sid, message) -> str:
+    """The search text for one message of an assistant chat: the message, plus the owner's previous one when this
+    is a short follow-up. Never raises."""
+    earlier = []
+    try:
+        if store is not None and conv_sid:
+            page = store.get_messages_page(conv_sid, limit=6, with_tools=False) or {}
+            earlier = [chat_recall.strip_block(str(m.get("content") or "")) for m in page.get("messages") or []
+                       if m.get("role") == "user"]
+    except Exception:  # noqa: BLE001
+        earlier = []
+    return agent_recall.query_for_turn(message, earlier)
+
+
+def _agent_recall_status(root, slug) -> dict:
+    """How an assistant's memory reaches its prompt, for the owner's Learned tab. Opening the tab is also a good
+    moment to enrich what is new."""
+    text = _agent_memory(root, slug)
+    out = {"mode": "whole", "chars": len(text), "passages": 0, "enriched": 0, "used": 0, "overflow": 0,
+           "core_max": agent_recall.CORE_MAX}
+    prep = _agent_recall_prepare(root, slug, text)
+    if prep is None or not prep.indexed:
+        return out
+    out.update(_agent_recall_engine().index.stats(prep.scope_key))
+    out["chars"] = len(text)
+    out["mode"] = "docs" if prep.plan.whole else "recall"
+    out["overflow"] = prep.plan.overflow_chars
+    _agent_recall_enrich_soon()
+    return out
+
+
+def _agent_recall_turn_block(store, conv_sid, brain, user_text) -> str:
+    """The [RECALLED MEMORY] block for a dashboard turn when the chat belongs to an assistant, else ""."""
+    persona = workflow_chat.persona_cua_phien(store.get_session(conv_sid) if (store is not None and conv_sid) else None)
+    if not persona or persona[0] != "agent":
+        return ""
+    return _agent_recall_block(brain, persona[1], _agent_recall_query(store, conv_sid, user_text))
+
+
+agent_recall.set_turn_hook(_agent_recall_turn_block)
+
+
+def _agent_recall_tool_host(vault_root, slug):
+    """For the javis_recall hub tool: (engine, Prepared or None) of assistant `slug` in the brain at `vault_root`."""
+    if not (_agents_dir(vault_root) / f"{slug}.md").is_file():
+        return _agent_recall_engine(), None
+    return _agent_recall_engine(), _agent_recall_prepare(vault_root, slug)
+
+
+agent_recall.set_host(_agent_recall_tool_host)
+
+_AGENT_RECALL_ENRICH_TASK = None
+# "learn-..." puts the job on the LIGHT background tier (aux_engine.tier_for_tag): the cheapest model the owner set up.
+_AGENT_RECALL_ENRICH_TAG = "learn-agent-recall"
+
+
+def _agent_recall_enrich_spec():
+    """The background text model for enrichment, or None when it is switched off or not usable now."""
+    if str(os.getenv(agent_recall.ENV_ENRICH, "1")).strip().lower() in ("0", "false", "no", "off"):
+        return None
+    settings = cfgmod.read_settings() or {}
+    if not (settings.get("agent_recall") or {}).get("enrich", True):
+        return None
+    try:
+        spec = aux_engine.read_spec(settings, tag=_AGENT_RECALL_ENRICH_TAG)
+        ok = aux_engine.availability(spec, settings)
+    except Exception:  # noqa: BLE001
+        return None
+    return spec if ok and ok[0] else None
+
+
+def _agent_recall_enrich_soon():
+    """Enrich new passages in the background (write-time enrichment, design section 6): one daemon thread at a time,
+    capped per day, on the brain's light background model. Called from worker threads as well as the loop, so it
+    does not need an event loop. Never blocks or fails a turn."""
+    global _AGENT_RECALL_ENRICH_TASK
+    t = _AGENT_RECALL_ENRICH_TASK
+    if t is not None and t.is_alive():
+        return
+
+    def _run():
+        try:
+            spec = _agent_recall_enrich_spec()
+            if spec is None or not _agent_recall_engine().index.pending_enrichment(1):
+                return
+            _agent_recall_engine().enrich_pending(
+                lambda system, prompt: _improvement_text_call(system, prompt, _AGENT_RECALL_ENRICH_TAG, spec=spec))
+        except Exception as _e:  # noqa: BLE001
+            print(f"[agent recall enrich] {type(_e).__name__}: {_e}", file=sys.stderr)
+    import threading
+    _AGENT_RECALL_ENRICH_TASK = threading.Thread(target=_run, name="agent-recall-enrich", daemon=True)
+    _AGENT_RECALL_ENRICH_TASK.start()
 
 # ---- Agent tự bồi đắp: "model ĐỀ XUẤT, code GHI" (đúng nguyên tắc docs/22-tu-hoc) ----
 # Bản đầu (0.35.3) cho agent tự Edit MEMORY.md, rào bằng lời "chỉ thêm dòng". Rào bằng
@@ -14398,7 +14655,9 @@ async def _run_workflow_step(node, prompt, mk, agent_sysprompt, sink, router=Non
         # agent lưu sẵn đã hết đúng với model vừa đổi. Bỏ đi để _agent_model_provider suy lại
         # từ chính model mới, thay vì ép model Claude chạy qua nhà người dùng chọn lúc trước.
         agent_prov = ""
-    cur_prompt = prompt
+    # 2026-11-27: the passages of the step agent's own memory that match its task (agent_recall.py).
+    _recall = getattr(agent_sysprompt, "recall", None)
+    cur_prompt = ((await asyncio.to_thread(_recall, node.agent, prompt)) if _recall else "") + prompt
     out = ""
     verified = None
     attempt = 0
@@ -14651,6 +14910,10 @@ def _workflow_agent_helpers(brain, tools, mode=None):
         _agent_procedure_block)."""
         ameta, abody = _read_md(_agents_dir(brain) / f"{aslug}.md")
         amem = _agent_memory(brain, aslug)
+        # 2026-11-27: a large memory becomes its rules plus a map (agent_recall.py); the rest is searched per message.
+        _recall = _agent_recall_prepare(brain, aslug, amem, ameta)
+        if _recall is not None:
+            amem = _recall.memory_text
         # Khối bộ nhớ + luật tự bồi đắp chèn VÔ ĐIỀU KIỆN (kể cả khi amem rỗng): điều
         # kiện `if amem` cũ là bẫy con-gà-quả-trứng - agent chưa có ký ức thì không bao
         # giờ được bảo là mình CÓ bộ nhớ, nên không bao giờ tạo được ký ức đầu tiên.
@@ -14662,6 +14925,7 @@ def _workflow_agent_helpers(brain, tools, mode=None):
             f"Skills khả dụng: {', '.join(ameta.get('skills', []) or []) or '(không)'}. Dùng skill khi cần.\n"
             + _agent_assets_block(brain, ameta)
             + f"\n# Bộ nhớ của bạn (file: {mem_path}):\n{amem or '(chưa có ký ức nào)'}\n"
+            + (_AGENT_RECALL_NOTE.replace("{slug}", aslug) if (_recall is not None and _recall.indexed) else "")
             + "\n# Tự bồi đắp lúc dùng: nếu cuối nhiệm vụ rút ra được bài học TÁI DÙNG cho vai này "
               "(cách làm tốt hơn, lỗi cần tránh, ngữ cảnh riêng đã học được), KẾT THÚC câu trả lời "
               "bằng tối đa 2 dòng riêng, mỗi dòng đúng dạng `JAVIS_LESSON: <bài học một câu>`. "
@@ -14692,6 +14956,9 @@ def _workflow_agent_helpers(brain, tools, mode=None):
     # Read by _step_reasoning_kw at the step call sites. An attribute, not a fifth return value: the 4-tuple of
     # _agent_sysprompt is unpacked in a dozen places (chat, team, Kanban) that have their own reasoning rule.
     _agent_sysprompt.own_reasoning = _own_reasoning
+    # 2026-11-27: the [RECALLED MEMORY] block of one agent for one task (agent_recall.py), read by the graph step
+    # runner, which knows the task but not the brain.
+    _agent_sysprompt.recall = lambda aslug, query: _agent_recall_block(brain, aslug, query)
 
     def _log_run(aslug, task, out):
         _log_agent_run(brain, aslug, task, out)
@@ -15338,7 +15605,8 @@ async def _execute_workflow_raw(brain, slug, input="", tools=None, session_id=""
         task_f = task.replace("{{input}}", input or "").replace("{{prev}}", prev or "")
         yield {"type": "step_start", "i": i, "agent": agent_name, "agent_slug": agent_slug, "task": task_f}
 
-        cur_prompt = task_f
+        # 2026-11-27: the passages of the step agent's own memory that match its task (agent_recall.py).
+        cur_prompt = await asyncio.to_thread(_agent_recall_block, brain, agent_slug, task_f) + task_f
         out = ""
         verified = None
         attempt = 0
@@ -16091,7 +16359,7 @@ def huy_viec_nen_giong(conv_sid: str) -> int:
 
 async def _bo_vao_hom_thu(owner_chat, text, *, kind="answer", label="", source="",
                           quiet=False, brain="", dedup="", routing="", level="", group="", decision=None, viec=None,
-                          push_if_away=False, title="", summary="", push_body=None):
+                          push_if_away=False, title="", summary="", push_body=None, channel=""):
     """Để lại MỘT mẩu thư cho mọi kết quả chạy nền, rồi rung chuông đẩy nếu có đăng ký.
 
     Vì sao đặt ở đây chứ không ở từng nơi sinh việc: `_notify_owner` là CỬA DUY NHẤT mà
@@ -16128,7 +16396,9 @@ async def _bo_vao_hom_thu(owner_chat, text, *, kind="answer", label="", source="
         # bộ não chính, và tin gõ tiếp bay vào phiên của trợ lý (đúng lỗi 0.59.15 đã chữa cho
         # đường rời trang). Hỏng thì bỏ qua - kênh là thứ làm ĐẸP đường về, không phải điều
         # kiện để lưu thư.
-        kenh = ""
+        # `channel`: where a notice with no chat session of its own opens (2026-11-27, issue #1864: "chatbot-chat:<id>"
+        # opens that customer chat on the Inbox page). A session's own channel below always wins.
+        kenh = str(channel or "") if not sid else ""
         muted = False
         if sid:
             try:
@@ -16834,7 +17104,9 @@ my_tasks_feature = my_tasks_mod.register(app, my_tasks_mod.MyTasksDeps(
                                                                                    source=source, brain=brain, dedup=dedup),
     tz=reminders_mod.VN_TZ,
     # 0.427.0: habit lines written by Core, and read-only Google Calendar events.
-    ask=_habit_coach_ask, calendar=gcal_read.events))
+    ask=_habit_coach_ask, calendar=gcal_read.events,
+    # 2026-11-29: the header countdown names the brain an appointment lives in, as the brain picker spells it.
+    brain_ui=_brain_ui_value))
 async def _scout_run(vault_root: str, prompt: str, tag: str, wall_s: int) -> dict:
     """Run ONE read-only scout on the background model (scout.py) and return its report.
 
@@ -16905,6 +17177,14 @@ async def _webhook_run_workflow(brain, slug, prompt, level):
     file writes, full has every tool), and the same event handling as a Kanban `wf:` route."""
     tools = None if level == "full" else (SAFE_FILE_TOOLS if level == "auto" else READONLY_TOOLS)
     result, error, needs_input = "", "", False
+    if turn_context.current() is None:
+        # A webhook runs as a background job, never as the owner's chat (owner-only tools such as the Mine tab read the
+        # turn to tell them apart, 29/11/2026). Same as reminders._run_task for the webhook "task" action.
+        tok = turn_context.bind(turn_context.make("background"))
+        try:
+            return await _webhook_run_workflow(brain, slug, prompt, level)
+        finally:
+            turn_context.reset(tok)
     async for ev in execute_workflow(_brain_root(brain), slug, prompt, tools, source="webhook", mode=level):
         kind = ev.get("type")
         if kind == "done":
@@ -18375,7 +18655,7 @@ async def _start_scheduler():
         connect_health.on_engine_down = lambda text: _loop_notify(text, source="engine", level="urgent")
         connect_health.on_connections_down = lambda text: _loop_notify(text, source="connections", level="important")
         connect_health.on_claude_token_soon = _claude_token_soon
-        connect_health.on_probe = _claude_account_tokens_soon
+        connect_health.on_probe = _claude_probe_checks
         connect_health.start()   # vòng check sức khoẻ kết nối + probe đèn báo não
     except Exception as e:
         print(f"[connect health start] {e}", file=_sys.stderr)
@@ -18611,6 +18891,10 @@ async def _start_scheduler():
             kq = conversations.cat_nhom_cu()
             if kq.get("da_xoa") or kq.get("loi"):
                 print("[conversations] cắt nhóm cũ: " + json.dumps(kq, ensure_ascii=False))
+            # 28/11/2026: ciphertext of end-to-end encrypted Zalo chats stored before `zalo_e2ee` becomes a sentence.
+            e2ee = conversations.relabel_e2ee()
+            if e2ee.get("messages"):
+                print("[conversations] zalo e2ee: " + json.dumps(e2ee, ensure_ascii=False))
         import threading as _threading      # main.py không import threading ở đầu file
         _threading.Thread(target=_cat_nhom_cu_nen, daemon=True, name="cat-nhom-cu").start()
     except Exception as e:
@@ -18636,9 +18920,10 @@ async def _start_scheduler():
                              agent_add_doc=_agent_add_doc,
                              # Lượt bot hỏng: khách không nhận gì, chủ nghe ở chuông thông báo (chủ repo 15/10/2026).
                              # 0.403.0: urgent: a customer is waiting for a person, or got no answer at all.
-                             notify=lambda text: _bo_vao_hom_thu("", text, kind="system", source="chatbot",
-                                                                 label=localefmt.chu("Chatbot", "Chatbot"),
-                                                                 level="urgent"))
+                             # 2026-11-27 (#1864): `channel` = "chatbot-chat:<id>", the bell opens that customer chat.
+                             notify=lambda text, channel="": _bo_vao_hom_thu("", text, kind="system", source="chatbot",
+                                                                             label=localefmt.chu("Chatbot", "Chatbot"),
+                                                                             level="urgent", channel=channel))
         chatbot_reply_policy.wire(ask=_reply_policy_ask)
         chatbot_reply_policy_review.wire(ask=_reply_policy_review_ask, notify=_reply_policy_notify,
                                          write_feedback=_reply_policy_write_feedback, get_bot=chatbot_store.get_bot)
@@ -19429,9 +19714,32 @@ def _autostart_set(enabled: bool) -> dict:
                                           _AUTOSTART_APPROVED_ON)
             except FileNotFoundError:
                 pass
+        # The watchdog (javis-watchdog.ps1) follows the switch: on keeps Javis up, off must not start it again.
+        import threading as _threading
+        _threading.Thread(target=windows_watchdog.sync, args=(enabled,), daemon=True, name="javis-watchdog").start()
         return {"ok": True, "enabled": enabled, **_autostart_status()}
     except Exception as e:
         return {"ok": False, "error": str(e)}
+
+
+@app.on_event("startup")
+async def _windows_watchdog_catch_up():
+    """A Windows machine installed before the watchdog existed (2026-11-27) gets it once it updates, when autostart is
+    on and the owner never removed it by hand. A minute after start, so it never slows the start itself."""
+    if os.name != "nt":
+        return
+
+    async def later():
+        await asyncio.sleep(60)
+        try:
+            if _autostart_status().get("enabled"):
+                done = await asyncio.to_thread(windows_watchdog.sync, True)
+                if done == "installed":
+                    print("[watchdog] registered: Javis restarts itself if it dies or hangs", file=sys.stderr)
+        except Exception as e:  # noqa: BLE001 - best effort, see windows_watchdog.py
+            print(f"[watchdog] catch-up: {type(e).__name__}: {e}", file=sys.stderr)
+
+    asyncio.get_running_loop().create_task(later())
 
 
 @app.get("/autostart")
@@ -19945,13 +20253,16 @@ def inbox_list(limit: int = 50):
 
 @app.post("/inbox/read")
 async def inbox_read(payload: dict = Body(None)):
-    """Đánh dấu đã đọc. `id` một mẩu, `session_id` cả hội thoại, `all` toàn bộ."""
+    """Đánh dấu đã đọc. `id` một mẩu, `ids` một danh sách, `session_id` cả hội thoại, `all` toàn bộ."""
     p = payload or {}
     if p.get("all"):
         return {"ok": True, "changed": inbox.doc_het(), "unread": inbox.so_chua_doc()}
     if p.get("session_id"):
         return {"ok": True, "changed": inbox.doc_theo_phien(str(p["session_id"])),
                 "unread": inbox.so_chua_doc()}
+    if isinstance(p.get("ids"), list):
+        # 2026-11-29: "Read all" of one kind in the bell's filter (at most the 40 items the bell holds).
+        return {"ok": True, "changed": inbox.mark_read_many(p["ids"]), "unread": inbox.so_chua_doc()}
     ok = inbox.danh_dau_doc(str(p.get("id") or ""))
     return {"ok": ok, "unread": inbox.so_chua_doc()}
 
@@ -23501,7 +23812,9 @@ async def _chat_socket(ws):
                 except Exception as _e:  # noqa: BLE001
                     print(f"[memory receipt] {type(_e).__name__}: {_e}", file=sys.stderr)
                 try:
-                    _doi = await asyncio.to_thread(change_receipt.diff, _cap_snap, _brain_root(brain))
+                    # 27/11/2026: only what THIS chat made; a loop or order flow running meanwhile is not its.
+                    _doi = await asyncio.to_thread(change_receipt.diff, _cap_snap, _brain_root(brain),
+                                                   f"{WEB_CHAT_PREFIX}{conv_sid}")
                     # 27/11/2026: an assistant Javis made in this turn without a model gets one that fits.
                     # The receipt line names the model, so the owner sees it and can change it.
                     for _it in _doi or []:
@@ -23591,6 +23904,17 @@ async def _chat_socket(ws):
                         user_message = chat_recall.block(_hits) + user_message
             except Exception as _e:  # noqa: BLE001 - recall is a bonus, never a reason to fail a turn
                 print(f"[recall] {type(_e).__name__}: {_e}", file=sys.stderr)
+            # 2026-11-27: a chat with an assistant gets the passages of ITS memory that match this message
+            # (agent_recall.py). Same place and same rule as the block above: the engine's message only. Local
+            # imports: tests exec run_turn from its source in a namespace without this module's globals.
+            try:
+                import agent_recall as _agent_recall_mod
+                _rc = await _agent_recall_mod.turn_block(store, conv_sid, brain, user_text)
+                if _rc:
+                    user_message = _rc + user_message
+            except Exception as _e:  # noqa: BLE001
+                import sys as _sys
+                print(f"[agent recall] {type(_e).__name__}: {_e}", file=_sys.stderr)
             _t0_luot = time.time()
             _khoa_luot = luot_dang_chay.bat_dau(f"{WEB_CHAT_PREFIX}{conv_sid}", _brain_root(brain),
                                                 msg_id=user_mid, user_text=user_text)
@@ -24695,7 +25019,7 @@ def _gate_chat_model(sid: str) -> dict:
     row = get_store().get_session(sid) or {}
     mcfg = cfgmod.read_settings().get("model", {})
     v = _route_view(mcfg, row)
-    effort = v.get("reasoning") or "off"     # _session_reasoning: the chat's own, the assistant's, or the card's
+    effort = v.get("reasoning") or model_routing.DEFAULT_LEVEL     # _session_reasoning: the chat's own, the assistant's, or the card's
     pinned = bool(_core_pin(mcfg)) if javis_core.is_core_channel(row.get("channel")) \
         else bool(str(row.get("pinned_provider") or "").strip())
     return {"provider": v["selected_provider"], "model": v["selected_model"], "name": v["selected_name"],
@@ -26254,6 +26578,19 @@ def _muse_gateway_fields(data: dict) -> dict:
     key = str(data.get("key") or "").strip()
     if key and not key.startswith("••••"):
         out["muse_key"] = key
+    if "models" in data:
+        names, bad = muse.parse_models(data.get("models"))
+        over = [b for b in bad if muse.valid_model_name(b)]
+        invalid = [b for b in bad if b not in over]
+        if invalid:
+            raise muse.GatewayError(localefmt.chu(f"Tên model không hợp lệ: {', '.join(invalid)}",
+                                                  f"Not a valid model name: {', '.join(invalid)}"))
+        if over:
+            n = muse.MAX_TYPED_MODELS
+            raise muse.GatewayError(localefmt.chu(f"Chỉ lưu được tối đa {n} model, hãy bớt: {', '.join(over)}",
+                                                  f"At most {n} models can be saved, remove: {', '.join(over)}"))
+        if names != muse.typed_models(m):
+            out["muse_models"] = names
     return out
 
 
@@ -26276,6 +26613,8 @@ async def muse_gateway(request: Request):
         except muse.GatewayError as e:
             return {"ok": False, "error": str(e)}
         m = _muse_settings(**fields) if fields else (cfgmod.read_settings().get("model") or {})
+        if "muse_models" in fields:
+            _PROV_MODELS_CACHE.pop(muse.PROVIDER, None)   # the picker shows the new names right away
     v = await asyncio.to_thread(muse.view, m)
     return {"ok": v["ok"], "error": v["error"], "base": v["base"], "key_from": v["key_from"]}
 
@@ -26404,7 +26743,10 @@ async def anthropic_compat_connect(request: Request):
             # 0.308.0 (owner 24/10/2026: "không cần hiện tên model được không? người dùng phải được chọn chứ"): the card
             # no longer shows the model box up front. Only a gateway with no list needs names, so this reply opens the
             # box (need_models) with the usual Claude names to pick from (suggest), still free to type another.
-            return {"ok": False, "need_models": True, "suggest": list(_provider_def("anthropic-api")["default_models"]),
+            # A known seller (Kimi Code...) offers its own aliases first: Claude names mean nothing to it.
+            return {"ok": False, "need_models": True,
+                    "suggest": (provider_presets.suggested_models(adv_keys.ANTHROPIC, base)
+                                or list(_provider_def("anthropic-api")["default_models"])),
                     "error": localefmt.chu(
                         "Cổng này không tự báo danh sách model. Chọn hoặc gõ model bên bán cho dùng ở ô vừa hiện ra, rồi bấm Kết nối lại.",
                         "This gateway does not list its models. Pick or type the model the seller gave you in the box "
@@ -27781,6 +28123,16 @@ async def runtime_task_resume(task_id: str):
 # Telegram bot - nhắn Telegram ↔ Javis (dùng engine theo Settings; CLI thì có cả MCP)
 # ============================================================
 _TG_BOT = None
+
+
+def tool_trace_on(settings=None) -> bool:
+    """Owner chat channels show the tool trail under answers (issue #1893). On unless the owner turned it off."""
+    s = settings if settings is not None else cfgmod.read_settings()
+    return (s.get("chat") or {}).get("tool_trace", True) is not False
+
+
+import bot_gateway  # noqa: E402 - the trail switch below is read by every owner chat channel
+bot_gateway.set_trace_source(tool_trace_on)
 # ĐA PHIÊN theo tài khoản: mỗi chat_id giữ NGỮ CẢNH RIÊNG để không lẫn hội thoại giữa
 # các người dùng chung 1 bot. Map chat_id(str) -> phiên:
 #   {"cli": engine Claude|None,   # session Claude riêng (giữ session_id để resume)
@@ -28299,13 +28651,6 @@ async def _tg_answer(text, meta=None, progress=None, channel="telegram", bot=Non
         # shows them under the bot's assistant instead of Javis Core.
         # A plain string, so a hook reading the turn (a shallow copy) cannot edit it for the next reader.
         _luot["bot_id"] = str(bot["id"])
-        # 2026-11-26 (staff_requests.py, `ask_staff`): the channel account, the customer's message and name, so a
-        # question for the shop's staff is tied to the right customer chat. Set by the host from the channel's meta.
-        _luot["account_id"] = str((meta or {}).get("account_id") or "")
-        _luot["chat_message_id"] = str((meta or {}).get("message_id") or "")
-        _luot["user_name"] = str((meta or {}).get("user_name") or "")[:80]
-        if (meta or {}).get("staff_relay"):
-            _luot["staff_relay"] = True      # a turn passing a staff answer on never asks the staff again
         # 0.459.0: an internal API turn opens private documents by the caller's scope list, never by its chat id. The
         # doc tools read it from the turn (chatbot_doc_tools.turn_chat_id).
         import chatbot_grounding
@@ -29351,6 +29696,10 @@ async def _tg_answer_engine(text, meta, progress, *, chat_id, sess, brain, mcfg,
         _ch_sk = await asyncio.to_thread(_skill_turn_head, brain, _sk_key, text,
                                          _ch_hist, exclude=_plan_loaded_skill(_p8), overlays=kind == "api")
     _text_engine = (_ch_sk + "\n\n" + text) if _ch_sk else text
+    if agent and not _bot_full:
+        # 2026-11-27: the passages of the assistant's own memory that match this message (agent_recall.py).
+        _text_engine = await asyncio.to_thread(
+            _agent_recall_block, brain, agent["slug"], _agent_recall_query(store, conv_sid, text)) + _text_engine
     if kind in ("cli", "oauth"):
         _schedule_registry_discovery_shadow(
             runtime_trace, brain, text,
@@ -31193,12 +31542,12 @@ def _ms_account_view(a: dict) -> dict:
             "bots": [{"id": b["id"], "name": b.get("name"), "enabled": bool(b.get("enabled"))} for b in bots]}
 
 
-def _ms_saved_apps(brain: str = "") -> list:
+def _ms_saved_apps() -> list:
     """The Meta apps already used by a connected Page that still hold their App secret: [{app_id, pages}].
     The card offers them so adding another Page is one more Log in with Facebook, with no secret to paste again
     (owner, 27/11/2026). Never carries the secret."""
     apps: dict = {}
-    for a in channel_accounts.list_accounts(channel="messenger", brain=str(brain or "").strip()):
+    for a in channel_accounts.list_accounts(channel="messenger"):
         app_id = str((a.get("meta") or {}).get("app_id") or "").strip()
         if not app_id or not _ms_saved_secret(app_id, [a]):
             continue
@@ -31265,11 +31614,14 @@ async def messenger_setup_info(request: Request, brain: str = ""):
     """What the wizard needs before the owner types anything: the webhook address, whether it is
     HTTPS, the verify token, and the Messenger accounts already saved."""
     url = _ms_webhook_url(request)
-    accs = channel_accounts.list_accounts(channel="messenger", brain=str(brain or "").strip())
+    # Every brain lists every Page (owner, 27/11/2026: "tất cả bộ não sẽ phải nhìn thấy tất cả các kết nối"). A Page is
+    # one connection of this Javis: the Fanpage tools already reach all of them, so a card filtered by the open brain
+    # showed one set of Pages here and another there. `brain` stays only as the brain a NEW Page is saved under.
+    accs = channel_accounts.list_accounts(channel="messenger")
     base = url[: -len("/messenger/webhook")]
     return {"ok": True, "webhook_url": url, "https": url.startswith("https://"),
             "verify_token": _ms_verify_token(), "accounts": [_ms_account_view(a) for a in accs],
-            "apps": _ms_saved_apps(brain),
+            "apps": _ms_saved_apps(),
             "oauth_redirect": base + messenger_oauth.CALLBACK_PATH, "privacy_url": base + messenger_oauth.PRIVACY_PATH}
 
 
@@ -31328,7 +31680,10 @@ async def messenger_oauth_start(request: Request):
     res = await messenger_oauth.start(body.get("app_id"), secret,
                                       _ms_base(request) + messenger_oauth.CALLBACK_PATH,
                                       str(body.get("brain") or ""), str(body.get("label") or ""),
-                                      instagram=bool(body.get("instagram")), insights=bool(body.get("insights")))
+                                      # Asked by default (owner 29/11/2026); the card's "Messenger only" login sends
+                                      # both as false when the Meta app lacks these permissions.
+                                      instagram=bool(body.get("instagram", True)),
+                                      insights=bool(body.get("insights", True)))
     if not res.get("ok"):
         return JSONResponse(res, status_code=400)
     return res
@@ -31400,10 +31755,23 @@ async def messenger_oauth_finish(request: Request):
                 continue
             extra = {"comments": mode, "login": "facebook"}
             ig_note = ""
+            old_meta = (channel_accounts.owner_of(pid, "messenger") or {}).get("meta") or {}
             if p.get("instagram"):
                 ig, ig_note = await _ms_link_instagram(c, pid, res["page_token"], p["app_id"], p["app_secret"], url)
                 if ig.get("id"):
-                    extra.update({"ig_id": ig["id"], "ig_username": ig.get("username", ""), "instagram": "on"})
+                    # Since 29/11/2026 every main-button login asks Instagram, so a new token must not turn back on an
+                    # Instagram the owner switched off on the card (same linked account: the owner's choice stands).
+                    keep_off = old_meta.get("instagram") == "off" and str(old_meta.get("ig_id") or "") == str(ig["id"])
+                    extra.update({"ig_id": ig["id"], "ig_username": ig.get("username", ""),
+                                  "instagram": "off" if keep_off else "on"})
+            elif old_meta.get("ig_id") and old_meta.get("instagram") == "on":
+                # "Messenger only" carries no Instagram permission: the linked account stays on the card, but its
+                # replies fail until the next full login. Say so instead of letting the bot fail in silence.
+                ig_note = localefmt.chu(
+                    "Instagram: lần đăng nhập Chỉ Messenger không có quyền Instagram, nên Instagram của Trang tạm "
+                    "ngừng trả lời tới lần đăng nhập đầy đủ sau (nút Đăng nhập Facebook).",
+                    "Instagram: a Messenger only login carries no Instagram permission, so the Page's Instagram stops "
+                    "replying until the next full login (the Log in with Facebook button).")
             aid, loi, updated = _ms_save_account(request, pid, p["app_id"], p["app_secret"], res,
                                                  known[pid]["name"] if not p.get("label") else p["label"],
                                                  p.get("brain", ""), extra)
@@ -31618,7 +31986,8 @@ async def threads_setup_info(request: Request, brain: str = ""):
     and the connected accounts. Never a token."""
     import threads_oauth
     base = _ms_base(request)
-    accs = channel_accounts.list_accounts(channel="threads", brain=str(brain or "").strip())
+    # Every brain lists every Threads account, the same rule as the Pages above (owner, 27/11/2026).
+    accs = channel_accounts.list_accounts(channel="threads")
     return {"ok": True, "https": base.startswith("https://"), "webhook_url": base + "/threads/webhook",
             "verify_token": _th_verify_token(), "redirect_url": base + threads_oauth.CALLBACK_PATH,
             "uninstall_url": base + threads_oauth.UNINSTALL_PATH, "delete_url": base + threads_oauth.DELETE_PATH,
@@ -32118,15 +32487,14 @@ def chatbots_list(brain: str = ""):
         k for k in channels.cho_giao_dien() if (k.get("nang_luc") or {}).get("bot")
     ], "tai_khoan": [
         # Tài khoản kênh chưa bot nào trực (0.61.0): form tạo bot cho CHỌN thay vì bắt dán token.
-        # Lọc theo BRAIN đang mở (0.62.4) đúng như danh sách bot ngay trên: bot thuộc một brain,
-        # nên nó chỉ được chọn tài khoản của brain đó. Không lọc thì form vẫn bày tài khoản của
-        # brain khác, gắn vào là tạo ra một liên kết chéo brain mà tab Tài khoản bot không hiện.
-        # `loc` rỗng (lời gọi nội bộ) thì trả hết như cũ.
+        # Mọi brain thấy MỌI kênh đã nối (chủ repo 27/11/2026: "phần sửa bot thêm kênh mới trong chatbot vẫn đang không
+        # nhìn thấy tất cả các kênh đã kết nối"), cùng luật với thẻ Messenger ở trang Kết nối. Tick kênh của brain khác
+        # vào bot thì kênh sang brain của bot (chatbot_store._nhan_brain_cho_tk), nên hộp thư vẫn đi theo bot trả lời.
         #
         # Cộng thêm Zalo cá nhân (0.64.80): kết nối ở trang Kết nối, không thuộc brain nào nên
         # brain nào cũng thấy. Thiếu dòng này thì người dùng nối Zalo xong mở "Bot mới" và
         # không thấy kênh nào để chọn (chủ repo báo 29/09).
-        a for a in (channel_accounts.list_accounts(brain=loc) + channel_accounts.tai_khoan_ao())
+        a for a in (channel_accounts.list_accounts() + channel_accounts.tai_khoan_ao())
         if not chatbot_store.bots_using_account(a["id"])
     ], "tai_khoan_ban": [
         # Tài khoản đang do một BOT trực (0.65.9): form Bot mới hiện chúng mờ kèm ổ khoá, ghi rõ bot nào (và brain nào, nếu khác
@@ -32135,7 +32503,7 @@ def chatbots_list(brain: str = ""):
         {"id": a["id"], "channel": a.get("channel") or "", "label": a.get("label") or "",
          "external_id": a.get("external_id") or "", "bot_id": u[0].get("id") or "",
          "bot_name": u[0].get("name") or "", "bot_brain": u[0].get("brain") or ""}
-        for a in (channel_accounts.list_accounts(brain=loc) + channel_accounts.tai_khoan_ao())
+        for a in (channel_accounts.list_accounts() + channel_accounts.tai_khoan_ao())
         for u in [chatbot_store.bots_using_account(a["id"])] if u
     ]}
 
@@ -32277,7 +32645,8 @@ async def chatbots_create(name: str = Form(...), agent_slug: str = Form(...),
                           ngoai_le: str = Form(""), xac_nhan_ngoai_le: str = Form(""),
                           nhan_ket_ban: str = Form(""), skip_labels: str = Form(""),
                           group_typing: str = Form(""), bell_gap_min: str = Form(""),
-                          staff_contact: str = Form("")):
+                          escalate_private: str = Form(""),
+                          quiet_wait_s: str = Form("")):
     # Bot sống TRONG một brain: Agent nó dùng và tài liệu nó đọc là cùng một chỗ. Nhận cả hai
     # tên tham số và tự bù cho nhau, nên người gọi chỉ cần gửi một cái.
     br = (brain or agent_brain or "").strip()
@@ -32321,8 +32690,10 @@ async def chatbots_create(name: str = Form(...), agent_slug: str = Form(...),
         "group_typing": group_typing,
         # Minutes between two owner bells of one chat (issue #1838): 0 = every time, blank = default 10.
         "bell_gap_min": bell_gap_min,
-        # Staff contact (2026-11-26): JSON {account_id, chat_id, chat_type, name}; blank = none (staff_requests.py).
-        "staff_contact": staff_contact,
+        # Hard private question: stay quiet and ring the owner (issue #1864): "1" / "0", blank = the old rule.
+        "escalate_private": escalate_private,
+        # Seconds to wait for a customer to finish typing in a private chat, every channel (issue #1873): blank = 5.
+        "quiet_wait_s": quiet_wait_s,
     })
     if err:
         return JSONResponse({"ok": False, "error": err}, status_code=400)
@@ -32574,9 +32945,11 @@ def _github_reviewer_spec(provider: str, settings: dict = None) -> dict:
     m = s.get("model", {}) or {}
     bg = model_routing.background_spec(m)
     if bg.get("provider") == provider and bg.get("model"):
-        return {"provider": provider, "model": bg["model"], "reasoning": bg.get("reasoning") or "off"}
+        return {"provider": provider, "model": bg["model"],
+                "reasoning": model_routing.level_or_default(bg.get("reasoning"))}
     pr = model_routing.profile(m, provider)
-    return {"provider": provider, "model": pr.get("model") or "", "reasoning": pr.get("reasoning") or "off"}
+    return {"provider": provider, "model": pr.get("model") or "",
+            "reasoning": model_routing.level_or_default(pr.get("reasoning"))}
 
 
 def _github_reviewer_label(provider: str, model: str = "") -> str:
@@ -33528,6 +33901,17 @@ import team_api  # noqa: E402
 import team_runner  # noqa: E402
 import team_engine  # noqa: E402
 import team_gate  # noqa: E402
+
+
+def _team_recall_block(root, agent_key, query) -> str:
+    """The [RECALLED MEMORY] block of one team member for one turn (agent_recall.py), "" when none."""
+    try:
+        reg = _resonance_store().agent_by_key(root, agent_key)
+    except Exception:  # noqa: BLE001
+        return ""
+    if not reg or not reg.get("slug"):
+        return ""
+    return _agent_recall_block(root, reg["slug"], query).rstrip()
 
 
 def _team_agent_info(root, agent_key, surface=None):
@@ -34883,6 +35267,7 @@ _TEAM_API = team_api.register(app, team_api.TeamApiDeps(
     ceiling=_team_ceiling, projector=_feedback_projector, judge=lambda: _agent_judge(),
     learning=_team_learning,
     contrib_reader=lambda ref: _team_contrib_reader(ref), attach=_team_attach, docs_block=_team_docs_block,
+    recall_block=lambda brain_id, agent_key, query: _team_recall_block(brain_id, agent_key, query),
     describe=_team_describe, mandate_deps=lambda: _MandateDeps(),
     check_command=lambda cmd, cwd: _MandateDeps().run_test(cmd, cwd),
     brain_root=lambda team: Path(_brain_root(team["brain_id"])),
@@ -35232,7 +35617,7 @@ tasks_feature.deps.agent_persona = _agent_persona
 
 def _agent_job_spec(root, slug, agent_key=None, tag="kanban"):
     """{provider, model, reasoning} for the work of a Kanban job given to an assistant (25/11/2026, owner: an assistant
-    working on its own uses the model and the level set on it). Its own model at its level (default medium); an
+    working on its own uses the model and the level set on it). Its own model at its level (default high); an
     assistant left on "Default" model keeps the background model, at its own level when it set one. None: the job
     runs as a plain Kanban job (no such assistant, or the slug now belongs to another assistant).
 
@@ -36384,7 +36769,8 @@ agent_learned.register_routes(app, agent_learned.Deps(
     agent_key=lambda root, slug, reg: _agent_jobs_key(root, slug, register=reg),
     store=lambda create: _pulse_store() or (_resonance_store() if create else None),
     legacy_file=lambda root, slug: _brain_memory_dir(root) / "agents" / slug / "MEMORY.md",
-    refuse=lambda text: project_context.blocked_reason(text)))
+    refuse=lambda text: project_context.blocked_reason(text),
+    memory_status=lambda root, slug: _agent_recall_status(root, slug)))
 
 @app.get("/model/fast-state")
 async def model_fast_state():

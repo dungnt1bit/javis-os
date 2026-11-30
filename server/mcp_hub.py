@@ -42,6 +42,7 @@ import mcp_store
 import once_ledger
 import turn_ledger
 import scout
+import agent_recall   # javis_recall: an assistant's memory searched instead of preloaded (2026-11-27)
 import code_mode
 import delivery_ledger   # issues #1846, #1851: what a tool delivered is not sent again
 import secret_guard
@@ -510,7 +511,9 @@ def _guard(ent, fn, mode):
     """Bọc 1 route entry MCP thành async call có kiểm quyền + audit."""
     conn = ent["conn"]
     tool = ent["tool"]
-    connector = mcp_catalog.get(conn.get("connector_id"))
+    # Issue #1865: a server that enforces read-only itself (Supabase with read_only=true) may run a plain SELECT.
+    connector = mcp_catalog.with_server_read_only(mcp_catalog.get(conn.get("connector_id")),
+                                                  {"url": (ent.get("spec") or {}).get("url") or conn.get("url")})
 
     async def _call(args):
         cls = mcp_catalog.classify(connector, tool, args)
@@ -567,6 +570,11 @@ def _guard(ent, fn, mode):
                        "ok": not str(result).startswith("ERROR:"), "ms": int((time.time() - t0) * 1000),
                        "err": str(result)[:200] if str(result).startswith("ERROR:") else "",
                        "args_keys": sorted((args or {}).keys()), **team_gate.audit_fields()})
+        if cls == "read" and not str(result).startswith("ERROR:"):
+            # Owner, 28/11/2026: a product photo a POS search returns to a dedicated bot's turn may be sent to that chat
+            # (bot_images.py). Reads only (a send echoes what it sent), never a link that was in the arguments.
+            import bot_images
+            bot_images.note_tool_result(result, args)
         # Lỗi từ dịch vụ trả về NGUYÊN VĂN tiếng Anh thì model phải tự đoán, và nó đoán sai:
         # vụ 2026-07-30 Google trả "The caller does not have permission", model kết luận là hub
         # của Javis chặn quyền rồi đi sửa nhầm tầng. GẮN THÊM chẩn đoán (không thay thế - giữ
@@ -2262,36 +2270,12 @@ def _scope_tools(tools, route, allowlist):
 async def discover_all(mode="full", vault_root=None, include_plugins=True, include_ambient=False,
                        force_refresh=False, force_lazy=False, staging=False, workspace_root=None,
                        coding_ctx_cua_phien=None, for_bot=False, tool_allowlist=None):
-    """(tools_spec, route) for one mode: the shared, cached list (`_discover_all_cached`) plus the tools that belong to
-    the turn bound now (`_with_turn_tools`). See `_discover_all_cached` for the arguments."""
-    tools, route = await _discover_all_cached(
+    """(tools_spec, route) for one mode: the shared, cached list (`_discover_all_cached`). See there for the
+    arguments."""
+    return await _discover_all_cached(
         mode, vault_root, include_plugins, include_ambient, force_refresh=force_refresh, force_lazy=force_lazy,
         staging=staging, workspace_root=workspace_root, coding_ctx_cua_phien=coding_ctx_cua_phien, for_bot=for_bot,
         tool_allowlist=tool_allowlist)
-    if tool_allowlist is not None:
-        return tools, route          # a gated step answers its own list only
-    return _with_turn_tools(tools, route, mode)
-
-
-def _with_turn_tools(tools, route, mode):
-    """Add the tools of ONE turn to a list: today `ask_staff` of a dedicated bot with a staff contact (staff_requests).
-
-    Never part of the cached lists, which every turn of the same mode and brain shares. The tool decides from the turn
-    the host bound (`turn_context`) and the bot's record; it is offered only at hub mode "full" with the bot's own level
-    "full" for this chat, and checks both again when called. Outside actions are marked like a plugin's."""
-    try:
-        import staff_requests
-        extra = staff_requests.turn_tool((mode or "full").strip().lower())
-    except Exception as e:      # noqa: BLE001 - a broken extra must never cost the turn its normal tools
-        print(f"[hub] turn tools: {type(e).__name__}: {e}", file=sys.stderr)
-        extra = None
-    if not extra:
-        return tools, route
-    spec, entry = extra
-    if spec["fn"] in route:
-        return tools, route
-    entry = dict(entry, call=_outside_plugin_call(spec["fn"], entry["call"]))
-    return list(tools) + [spec], dict(route, **{spec["fn"]: entry})
 
 
 async def _discover_all_cached(mode="full", vault_root=None, include_plugins=True, include_ambient=False,
@@ -2397,7 +2381,8 @@ async def _discover_all_cached(mode="full", vault_root=None, include_plugins=Tru
         if owner_browser and browser_login.is_browser_spec(raw.get("spec")):
             continue
         conn = raw["conn"]
-        connector = mcp_catalog.get(conn.get("connector_id"))
+        connector = mcp_catalog.with_server_read_only(mcp_catalog.get(conn.get("connector_id")),
+                                                      {"url": (raw.get("spec") or {}).get("url") or conn.get("url")})
         # A gated Team step (0.207.0) lists like full: an outside action must be callable so the gate can stop it and
         # turn it into an approval request, and run it once approved. The call itself is still capped (`_guard`).
         eff = mcp_catalog.effective_perm(conn.get("perm"), "full" if mode == team_gate.HUB_MODE else mode)
@@ -2457,6 +2442,13 @@ async def _discover_all_cached(mode="full", vault_root=None, include_plugins=Tru
         s_spec, s_entry = scout.build(vault_root, mode)
         tools_spec.append(s_spec)
         route[s_spec["fn"]] = s_entry
+    # javis_recall (2026-11-27): searches an assistant's long-term memory and documents (agent_recall.py), the layer a
+    # large memory relies on now that it is no longer preloaded whole. Read-only; never for a customer bot (it reads
+    # the owner's assistants).
+    if agent_recall.tool_available() and not for_bot:
+        r_spec, r_entry = agent_recall.build(vault_root, mode)
+        tools_spec.append(r_spec)
+        route[r_spec["fn"]] = r_entry
 
     # PLUGIN: tool do plugin đăng ký (bundled + vault) → mọi engine, tôn trọng min_mode.
     # Trùng tên tool đã có (MCP/builtin) → BỎ QUA (không cho plugin shadow tool lõi).
@@ -2945,6 +2937,8 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
                 result = await chat_bridge.goi_tool(name, params.get("arguments") or {}, mode,
                                                     (gate or {}).get("source") or "",
                                                     base_url=str((gate or {}).get("base_url") or ""))
+                # #1924: finished work this AI has not read rides on whatever it calls next.
+                result = chat_bridge.attach_unread(name, result, (gate or {}).get("source") or "")
                 return {"jsonrpc": "2.0", "id": mid, "result": {
                     "content": [{"type": "text", "text": result}],
                     "isError": result.startswith("ERROR:"),
@@ -2981,6 +2975,9 @@ async def _handle_one(msg, mode, include_plugins=True, include_ambient=False, va
             if gate_bound and (vault_root or result.startswith("ERROR:")):
                 import gate_brain
                 result += "\n\n" + gate_brain.result_line(vault_root, vault_nguon)
+            # #1924: finished work this AI has not read rides on any Javis tool it calls next, not only the chat ones.
+            import chat_bridge
+            result = chat_bridge.attach_unread(name, result, (gate or {}).get("source") or "")
             return {"jsonrpc": "2.0", "id": mid, "result": {
                 "content": [{"type": "text", "text": result}],
                 "isError": result.startswith("ERROR:"),
@@ -3237,8 +3234,28 @@ def codex_profile_name():
     return "javis" if p == 7777 else f"javis-{p}"
 
 
+def codex_home_dir() -> Path:
+    """The Codex home Javis runs account 1 with, so the profile lands where Codex reads it (#1939).
+
+    Same rule as claude_cli.codex_env (every Codex spawn) and plan_accounts.default_home (the folder an extra
+    ChatGPT account copies its `*.toml` from): CODEX_HOME when set, else `<home>/.codex`. The Windows install sets
+    CODEX_HOME to a folder under the install, and writing the profile to ~/.codex then left `codex -p javis` with
+    no hub at all."""
+    env = (os.environ.get("CODEX_HOME") or "").strip()
+    if env:
+        return Path(env).expanduser()
+    try:
+        import claude_cli   # lazy: claude_cli is heavy and mcp_hub loads early
+        home = claude_cli._home_dir()
+        if str(home) not in ("", "."):
+            return home / ".codex"
+    except Exception:
+        pass
+    return Path.home() / ".codex"
+
+
 def codex_profile_path():
-    return Path.home() / ".codex" / f"{codex_profile_name()}.config.toml"
+    return codex_home_dir() / f"{codex_profile_name()}.config.toml"
 
 
 # The hub entry pre-approves its own tool calls in Codex (#1722). Javis never runs Codex interactively: `codex exec`

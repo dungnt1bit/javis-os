@@ -3733,7 +3733,7 @@
     const order = (R.order || []).filter(id => pById(id) && !(id === "anthropic-cli" && claudeOut));
     const connList = order.map(pById);
     const offList = provList.filter(p => order.indexOf(p.id) < 0);
-    const prof = (id) => (R.profiles || {})[id] || { model: "", reasoning: "off" };
+    const prof = (id) => (R.profiles || {})[id] || { model: "", reasoning: "high" };
     const multiKey = R.multi_key || [];
     const accts = m.accounts || {};
     ACCT_NAMES = {};
@@ -3745,7 +3745,7 @@
       const a = l.find(x => x.main || x.id === "main");
       if (a && a.label) ACCT_NAMES[pid] = a.label;
     });
-    const bgCfg = R.background || { provider: "anthropic-cli", model: "", reasoning: "off" };
+    const bgCfg = R.background || { provider: "anthropic-cli", model: "", reasoning: "high" };
     const bgP = pById(bgCfg.provider) || {};
     const bgUse = R.bg_in_use || null;
     const ui = el._ordUi || (el._ordUi = { showOff: false, set: false });
@@ -3939,9 +3939,8 @@
       const head = p.tu_cai === "failed" ? t("models.cli_auto_failed", { ten }) : t("models.cli_install");
       return `<div class="prov-steps"><div>${esc(head)}<br><code>${esc(p.cai_lenh || "")}</code></div></div>`;
     };
-    // Muse (owner 26/11/2026): connected by pasting a Muse account's cookie, like a plan card has accounts. The
-    // accounts and their cookies live in Muse Gateway (server/muse.py), so the list comes from the gateway; one model,
-    // no Effort. Not connected: a name, the cookie, Connect, then "where is the cookie" and "gateway elsewhere" folded.
+    // Muse (owner 26/11/2026): accounts are pasted cookies kept by Muse Gateway (server/muse.py); no Effort. Extra
+    // model names go in the gateway sheet. Not connected: name, cookie, Connect, help and gateway folded.
     const MUSE_IC = { ready: "circle-check", rest: "circle-alert", off: "pause" };
     const museRows = (list) => list.map(a => {
       const cls = !a.enabled ? "off" : (a.error && !a.online) ? "rest" : "ready";
@@ -4283,6 +4282,7 @@
         renderModelsCloudTab(el);
       };
     });
+    JavisNapCham.goi("models", () => JavisPresets.mount(el, providers));
     const ocSave = document.getElementById("ocSave");
     if (ocSave) ocSave.onclick = async () => {
       const base = (document.getElementById("ocBase").value || "").trim();
@@ -4401,7 +4401,7 @@
       if (msg) msg.innerHTML = Icons.warn((r && r.error) || t("models.not_works"));
       setTimeout(() => renderModelsCloudTab(el), 1500);
     };
-    // ---- Muse: one account from a pasted cookie (the gateway checks it live) ----
+    // ---- Muse: connect with one pasted cookie ----
     const mcn = el.querySelector("[data-muse-connect]");
     if (mcn) mcn.onclick = async () => {
       const box = (k) => el.querySelector(`[data-muse-f="${k}"]`);
@@ -4423,8 +4423,7 @@
       if (r.warn && window.JavisToast) window.JavisToast(r.warn);
       renderModelsCloudTab(el);
     };
-    // The card draws the gateway's accounts from a short-lived copy on the server; when there is none yet, ask once
-    // for a fresh one and draw again.
+    // No cached gateway view yet: ask once for a fresh one, then draw again.
     const museP = providers.find(p => p.id === "muse");
     if (museP && museP.muse && museP.muse.checking && !el._museAsked) {
       el._museAsked = true;
@@ -4800,7 +4799,7 @@
     el.querySelectorAll("[data-addkey]").forEach(b => b.onclick = () => (isGw(b.dataset.addkey)
       ? advSheet(b, null, b.dataset.addkey) : addKeySheet(b, b.dataset.addkey)));
 
-    // ---- Muse: the accounts live in Muse Gateway, every change goes through the /provider/muse/ routes ----
+    // ---- Muse: every change goes through /provider/muse/ ----
     const museInfo = () => cardOf("muse").muse || {};
     const musePost = (url, body) => postJson(url, body, 180000);
     const museAddSheet = (btn) => formSheet(btn, t("models.pacct_add"), "Muse", [
@@ -4816,9 +4815,12 @@
     const museGwSheet = (btn) => formSheet(btn, t("models.muse_gw_t"), museInfo().base || "", [
       { f: "base", ph: t("models.muse_base_ph"), mode: "url", value: cardOf("muse").muse_base || "" },
       { f: "key", ph: t(museInfo().key_from === "page" ? "models.muse_key_keep" : "models.muse_key_ph"), type: "password" },
+      { f: "models", ph: t("models.muse_models_ph"), value: (cardOf("muse").muse_models || []).join(", ") },
     ], t("common.save"), async (v) => {
-      const r = await musePost("/provider/muse/gateway", { base: v("base"), key: v("key") });
+      const r = await musePost("/provider/muse/gateway", { base: v("base"), key: v("key"), models: v("models") });
       if (!r || !r.ok) return (r && r.error) || t("app.err_cap");
+      forgetModelLists();
+      try { await fetch("/provider/models?provider=muse&refresh=1"); } catch (e) {}
       setTimeout(c.again, 0);
     }, t("models.muse_gw_note"));
     const museCookieSheet = (btn, a) => formSheet(btn, t("models.muse_recookie"), a.label || "Muse", [
@@ -5419,14 +5421,10 @@
       el.querySelector("#cliRecheck").onclick = () => refreshClaudeCard(el, true);
       return;
     }
-    // KHÔNG hỏi được KHÁC hẳn "chưa đăng nhập", và trước bản này hai thứ đó vẽ y như nhau: một
-    // lần hết giờ (hay gặp lúc đổi Main Model, khi trang cùng lúc gọi mấy tiến trình con) là
-    // thẻ bày ra nút Đăng nhập, người dùng tưởng mất tài khoản rồi đi nối lại - trong khi
-    // chẳng có gì mất cả (chủ repo báo 2026-08-13). Chưa biết thì nói là chưa biết.
     const inOrd = !!(act.closest && act.closest(".ord-card"));
     const box = (mode) => {
       act.innerHTML = `<div class="prov-tok" id="cliTok">${claudeTokenBox(d, mode, inOrd)}</div>`;
-      bindClaudeToken(el);
+      bindClaudeToken(el, d, mode);
     };
     // A machine still on an Anthropic API key here (before 22/11/2026): its choice above says what runs.
     if (d.auth_mode === "api_key") {
@@ -5456,8 +5454,7 @@
       return;
     }
     if (d.connected) {
-      // Still on the CLI's own sign-in (before 22/11/2026): it keeps running until it runs out; one button moves it
-      // to a long-lived token so it is not signed out midway.
+      // On the CLI's own sign-in with no token behind it: one button adds the token.
       st.className = "prov-status on";
       st.textContent = t("models.st_connected") + acctLine("anthropic-cli", [d.email, d.plan])
         + (d.stale ? " · " + t("models.st_stale") : "");
@@ -5542,14 +5539,15 @@
   }
 
   // ---- Long-lived Claude token (2026-11-22): `claude setup-token` run by Javis, or a token pasted ----
-  // Owner's report: the plan's sign-in "reached its time limit" and every bot and job stopped. A one-year token is
-  // Anthropic's own answer for unattended runs; the card gets one with a link and a code, like Sign in with Claude.
-  // `mode`: "gate" (not connected: the one way in), "saved" (runs on the token), "switch" (still on the old sign-in).
-  // `d`: /claude/status. `inOrd`: the card sits in the usage order, whose own row already has Disconnect.
+  // `mode`: "gate" (not connected), "saved" (a token saved), "switch" (signed in, no token). `d`: /claude/status.
+  // `inOrd`: the card sits in the usage order, whose own row already has Disconnect.
   function claudeTokenBox(d, mode, inOrd) {
     const tk = d.auth_token || {};
     const auto = d.auth_token_auto !== false;
-    const help = infoBody(`${esc(t(mode === "switch" ? "models.tok_switch_info" : "models.tok_info"))}
+    // 2026-11-28: full sign-in first, the token as its backup (server: claude_auth.login_then_token)
+    const first = d.auth_login_first === true;
+    const help = infoBody(`${esc(t(mode === "switch" ? (first ? "models.tok_backup_info" : "models.tok_switch_info")
+      : first && mode === "gate" ? "models.tok_first_info" : "models.tok_info"))}
       <div class="prov-cmd"><code>claude setup-token</code></div>
       <div>${esc(t("models.tok_info_plan"))}</div>`);
     const paste = `<div class="prov-action prov-code" id="cliTokPaste"${auto ? " hidden" : ""}>
@@ -5567,8 +5565,7 @@
       const warn = !!tk.expires_at && (tk.expired || (tk.days_left || 0) <= 14);
       const when = !tk.expires_at ? "" : tk.expired ? t("models.tok_expired")
         : t("models.tok_until", { ngay: day, n: Math.max(0, tk.days_left || 0) });
-      // 2026-11-26: a token cannot load the connectors added on claude.ai (Gmail, Calendar, Drive...); the machine's
-      // own claude.ai sign-in can. With one, turns run on it and the token is the backup; without, one button signs in.
+      // 2026-11-26: only the full sign-in carries claude.ai connectors; with one it runs, the token is its backup.
       const conn = d.auth_connectors === true;
       const connRow = d.auth_connectors === undefined ? "" : `<div class="prov-tok-row${conn ? "" : " warn"}">${ic(conn ? "plug" : "unplug")}
           <span>${esc(t(conn ? "models.conn_on" : "models.conn_off"))}</span></div>`;
@@ -5585,9 +5582,11 @@
         <div id="cliTokMsg" class="prov-msg"></div>`;
     }
     if (mode === "switch") {
-      return `<div class="prov-action">
-          ${auto ? `<button class="gcard-btn ghost" type="button" data-tok-get="1">${esc(t("models.tok_switch"))}</button>` : pasteBtn}
-          ${infoBtn()}${disc}
+      // first: signed in, no token behind it (Later on step 2): amber row, one button for the token
+      return `${first ? `<div class="prov-tok-row warn">${ic("triangle-alert")}<span>${esc(t("models.tok_backup_off"))}</span>${infoBtn()}</div>` : ""}
+        <div class="prov-action">
+          ${auto ? `<button class="gcard-btn${first ? "" : " ghost"}" type="button" data-tok-get="1">${esc(t(first ? "models.tok_backup_btn" : "models.tok_switch"))}</button>` : pasteBtn}
+          ${first ? pasteBtn : infoBtn()}${disc}
         </div>
         ${help}
         ${paste}
@@ -5603,7 +5602,7 @@
       <div id="cliTokMsg" class="prov-msg">${d.error ? Icons.warn(d.error) : ""}</div>`;
   }
 
-  function bindClaudeToken(el) {
+  function bindClaudeToken(el, d, mode) {
     const box = el.querySelector("#cliTok");
     if (!box) return;
     const msg = () => box.querySelector("#cliTokMsg");
@@ -5646,24 +5645,26 @@
       const name = takeAcctName(el, "anthropic-cli");
       if (name === null) return;
       try { await savePlanName("anthropic-cli", name); } catch (e) {}
-      startClaudeToken(el, box);
+      startClaudeToken(el, box, mode === "gate" && d.auth_login_first === true ? "first" : "token");
     };
     const connBtn = box.querySelector("[data-conn-login]");
     if (connBtn) connBtn.onclick = () => startClaudeToken(el, box, "login");
   }
 
-  // `flow`: "token" runs `claude setup-token` (a one-year token); "login" runs `claude auth login` (2026-11-26), the
-  // full claude.ai sign-in that carries the connectors, kept next to the token as its first choice.
+  // `flow`: "token" runs `claude setup-token` (one-year token); "login" `claude auth login` (claude.ai connectors).
   const CLAUDE_FLOWS = {
     token: { start: "/claude/token/start", poll: "/claude/token/poll", code: "/claude/token/code", s1: "models.tok_s1",
              done: (d) => !!(d && d.token) },
     login: { start: "/claude/login-start", poll: "/claude/login-poll", code: "/claude/login-code", s1: "models.conn_s1",
              done: (d) => !!(d && d.connected) },
   };
+  // 2026-11-28 (owner): Connect Claude = full sign-in, then the token (claude.ai already signed in: one Authorize)
+  CLAUDE_FLOWS.first = { ...CLAUDE_FLOWS.login, s1: "models.conn_s1_first", step: "models.tok_step1", next: "backup" };
+  CLAUDE_FLOWS.backup = { ...CLAUDE_FLOWS.token, s1: "models.tok_s1_backup", step: "models.tok_step2", later: true };
 
   async function startClaudeToken(el, box, flow) {
     const F = CLAUDE_FLOWS[flow] || CLAUDE_FLOWS.token;
-    const m0 = box.querySelector("#cliTokMsg");
+    const m0 = box.querySelector("#cliTokMsg") || box.querySelector("#cliTokMsg2");
     if (m0) m0.textContent = t("models.getting_link");
     let r;
     try { r = await (await fetch(F.start, { method: "POST" })).json(); }
@@ -5671,6 +5672,7 @@
     if (!r || !r.ok) { if (m0) m0.innerHTML = Icons.warn((r && r.error) || t("models.cant_start")); return; }
     box.innerHTML = `
       <div class="prov-note" style="line-height:1.7">
+        ${F.step ? `<b>${esc(t(F.step))}</b><br>` : ""}
         <b>1)</b> ${esc(t(F.s1))}<br>
         <a href="${esc(safeHref(r.url))}" target="_blank" rel="noopener" style="color:var(--link-ink);word-break:break-all">${esc(r.url || t("models.no_link"))}</a><br>
         <b>2)</b> ${esc(t("models.cli_s2"))}
@@ -5679,6 +5681,7 @@
           <input class="js-input" id="cliTokCode" placeholder="${esc(t("models.code_ph"))}"
             autocomplete="one-time-code" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done">
           <button class="gcard-btn" type="button" id="cliTokCodeBtn">${esc(t("models.code_send"))}</button>
+          ${F.later ? `<button class="gcard-btn ghost" type="button" id="cliTokLater">${esc(t("models.tok_later"))}</button>` : ""}
         </div>
         <span id="cliTokMsg2" class="gcard-meta"></span>
       </div>`;
@@ -5686,6 +5689,7 @@
     const ci = box.querySelector("#cliTokCode"), cb = box.querySelector("#cliTokCodeBtn");
     let stopped = false, busy = false, timer = 0;
     const t0 = Date.now();
+    const finish = () => { if (F.next) startClaudeToken(el, box, F.next); else renderModelsCloudTab(el); };
     // On a machine with a browser the command finishes by itself after the sign-in (the page shows no code, owner
     // report 02/11/2026), so the card asks the command itself, and asks again the moment the owner comes back here.
     const stop = () => {
@@ -5700,7 +5704,7 @@
       let d = null; try { d = await (await fetch(F.poll)).json(); } catch (e) {}
       busy = false;
       if (stopped) return;
-      if (F.done(d)) { stop(); renderModelsCloudTab(el); return; }
+      if (F.done(d)) { stop(); finish(); return; }
       if (d && d.ended) { stop(); if (m2) m2.innerHTML = Icons.warn(d.error || t("models.login_incomplete")); return; }
       timer = setTimeout(poll, 2500);
     };
@@ -5710,6 +5714,8 @@
     timer = setTimeout(poll, 2500);
     const link = box.querySelector("a[href]");
     if (link && ci) link.addEventListener("click", () => setTimeout(() => ci.focus(), 300));
+    const later = box.querySelector("#cliTokLater");
+    if (later) later.onclick = () => { stop(); renderModelsCloudTab(el); };
     if (ci && cb) ci.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); cb.click(); } });
     if (cb) cb.onclick = async () => {
       const code = ((ci && ci.value) || "").replace(/\s+/g, "");
@@ -5722,7 +5728,7 @@
       try { rr = await (await fetch(F.code, { method: "POST", body: fd })).json(); }
       catch (e) { cb.disabled = false; if (m2) m2.textContent = t("common.net_err"); return; }
       cb.disabled = false;
-      if (rr && rr.ok) { stop(); renderModelsCloudTab(el); return; }
+      if (rr && rr.ok) { stop(); finish(); return; }
       // After a refused code Claude wants a fresh sign-in, so the way on is a new link, right under the reason.
       if (m2) {
         m2.innerHTML = Icons.warn((rr && rr.error) || t("models.code_wrong"))
@@ -5989,13 +5995,7 @@
       + (c.is_default ? ' <span class="cstar">' + ic("star", { cls: "ic-fill" }) + '</span>' : "") + " " + permChip(c.perm) + '</button>';
   }
 
-  // ── Sức khoẻ kết nối (khối A): tô chấm màu chip theo /connect/health + nút Kết nối lại ──
-  // `checked_at` là giây kiểu Unix (`connect_health.py` dùng `time.time()`).
-  //
-  // Hàm này thay `zlAgo` - một cái tên còn sót lại từ module Zalo đã gỡ, KHÔNG hề được định
-  // nghĩa ở đâu. Nó ném ReferenceError ngay giữa vòng tô chấm, mà `forEach` thì không bắt lỗi,
-  // nên mọi kết nối SAU cái đầu tiên có `checked_at` đều không được tô - và vòng làm mới 60
-  // giây lại ném thêm một lần nữa. Hỏng lặng lẽ: chấm cứ xám, không ai biết vì sao.
+  // ── Connection health: chip dots from /connect/health + Reconnect button. `checked_at` is Unix seconds. ──
   function _lucNao(ts) {
     const s = Math.max(0, Math.floor(Date.now() / 1000 - Number(ts || 0)));
     if (s < 60) return window.t("noti.ago_now");
@@ -6016,7 +6016,8 @@
       const rec = h[chip.dataset.conn];
       dot.classList.remove("hok", "herr", "hunk");
       if (!rec) { dot.classList.add("hunk"); chip.title = window.t("cs.cn_h_unchecked"); return; }
-      const when = rec.checked_at ? " · " + window.t("cs.cn_h_checked") + " " + _lucNao(rec.checked_at) : "";
+      let when = rec.checked_at ? " · " + window.t("cs.cn_h_checked") + " " + _lucNao(rec.checked_at) : "";
+      if (rec.expiry_note) when += " · " + rec.expiry_note;   // a sign-in Javis cannot renew (#1926, oauth_expiry.py)
       if (rec.ok) {
         dot.classList.add("hok");
         chip.title = window.t("cs.cn_h_ok", { so: rec.tools || 0 }) + when;
@@ -6033,7 +6034,7 @@
     el.querySelectorAll(".conn-fix").forEach(b => b.remove());
     (conns || []).forEach(c => {
       const rec = h[c.id];
-      if (!rec || rec.ok || rec.kind !== "auth" || !c.enabled) return;
+      if (!rec || !c.enabled || !((!rec.ok && rec.kind === "auth") || rec.expires_soon)) return;
       const chip = el.querySelector('.conn-chip[data-conn="' + c.id + '"]');
       if (!chip) return;
       const fix = document.createElement("button");
@@ -7477,18 +7478,12 @@
   }
 
   // ---- Trang Kênh Admin (0.85.0): mỗi kênh một tab ----
-  // Kênh ADMIN là đường CHỦ nói chuyện với Javis qua app chat, đủ quyền như dashboard. Bot trả lời
-  // KHÁCH nằm ở trang Chatbot, và tên trang nói rõ điều đó vì hai thứ từng bị nhầm.
-  //
-  // Mỗi tab cùng một khuôn, và khuôn đó sửa đúng chỗ người dùng vấp ở bản cũ:
-  //   - Đầu tab là CÔNG TẮC Bật/Tắt có tác dụng ngay. Bản cũ là một ô checkbox phải nhớ bấm Lưu
-  //     mới ăn, trong khi nút bên dưới lại ghi "Lưu & bật": bỏ tích rồi bấm "Lưu & bật" thì kênh
-  //     TẮT. Hai điều khiển nói hai ý ngược nhau.
-  //   - Trạng thái (nhãn màu + một câu nói việc cần làm tiếp) đứng ngay dưới tên kênh, không nằm
-  //     lọt thỏm dưới hai nút như trước.
-  //   - Hai bước đánh số: 1. Kết nối, 2. Ai được dùng. Nút Lưu ở CUỐI, ghi đúng việc nó làm
-  //     ("Lưu và bật kênh" khi đang tắt, "Lưu thay đổi" khi đang chạy).
-  // Một cột, nút xuống cuối: trang cài đặt phải đọc được trên điện thoại.
+  // Admin channels: the OWNER talks to Javis from a chat app, with dashboard rights. Bots answering CUSTOMERS live on
+  // the Chatbot page (the two were confused once). Every tab, one shape, fixing what tripped people before:
+  //   - an On/Off SWITCH at the top acting at once (the old tick needed Save, next to a "Save & enable" button);
+  //   - the status (coloured label + the next thing to do) right under the channel name;
+  //   - two numbered steps, 1. Connect, 2. Who may use it; Save at the END, saying what it does.
+  // One column, buttons last: a settings page must read on a phone.
   const ADMIN_CH = [
     { key: "telegram", set: "telegram", api: "/telegram", title: "Telegram",
       fields: [["token", true, "123456:ABC..."]], allowKey: "chat_id", openAllow: true },
@@ -7578,7 +7573,14 @@
             ${Icons.kenh(c.key, { size: "18px" })}<span>${esc(c.tab || c.title)}</span><i class="ach-dot st-${state[c.key].state}" aria-hidden="true"></i></button>`).join("")}
         </div>
         <section id="ach-panel" class="ach-panel" role="tabpanel" tabindex="0"></section>
+        <div class="ach-opt"><label for="achTrace"><input type="checkbox" id="achTrace"${(s.chat || {}).tool_trace === false ? "" : " checked"}> ${esc(t("ach.tool_trace"))}</label>${infoBtn()}</div>
+        ${infoBody(esc(t("ach.tool_trace_h")))}
       </div>`;
+    el.querySelector("#achTrace").onchange = async (e) => {   // #1893
+      const c = e.target, ok = (await saveSetting("chat", { tool_trace: c.checked })).ok;
+      if (!ok) c.checked = !c.checked;
+      toast(t(ok ? "ach.tool_trace_saved" : "ach.tool_trace_fail"), !ok);
+    };
     const go = el.querySelector("[data-ach-go]");
     if (go) go.onclick = (e) => { e.preventDefault(); navigateTo("chatbots"); };
     const keys = ADMIN_CH.map(c => c.key);
@@ -9554,7 +9556,8 @@
   // rời trang. Cùng một cuộc trò chuyện hiển thị ở cả màn Javis lẫn tab này.
   // ============================================
   // attachBar lives INSIDE #hudVoice since 0.153.0, so it is no longer borrowed on its own.
-  const CHAT_NODE_IDS = ["callBar", "chatArea", "bgStrip", "goalBar", "modelBar", "hudVoice"];
+  // bgStrip left this list on 2026-11-29: it lives in the header status line now, the same on every page.
+  const CHAT_NODE_IDS = ["callBar", "chatArea", "goalBar", "modelBar", "hudVoice"];
   let _chatSlots = [];        // vị trí gốc từng node để trả về đúng chỗ trong HUD
 
   function _injectChatCss() {
@@ -9571,8 +9574,8 @@
       min-height:0; padding:14px 12px; border-right:1px solid var(--glass-brd); background:var(--surface-1); }
     .chatpage-main{ flex:1 1 auto; min-width:0; display:flex; flex-direction:column; min-height:0; padding:14px 20px 8px; }
     .chatpage-bar{ display:flex; align-items:center; gap:10px; padding:0 4px 10px; flex:none; }
-    /* Chip project lùi hẳn về mép phải: thanh này giờ chỉ còn hai nút bên trái, để chip
-       dính ngay sau chúng thì nó trông như nút thứ ba chứ không phải nhãn của cuộc chat. */
+    /* Chip project lùi hẳn về mép phải, để chip dính ngay sau tên cuộc chat thì nó trông như
+       một nút chứ không phải nhãn của cuộc chat. */
     .chatpage-bar .proj-chip-host{ margin-left:auto; }
     .cp-ico-btn{ background:none; border:1px solid var(--border); color:var(--text2); border-radius:8px;
       padding:4px 10px; cursor:pointer; font-size:14px; line-height:1; }
@@ -9600,8 +9603,7 @@
         border:1px solid var(--border); background:none; color:var(--text2); cursor:pointer; }
       .chatpage.side-thu .chatpage-side > .cside-expand:hover{ color:var(--accent); border-color:var(--accent); }
     }
-    .cp-min{ display:inline-flex; align-items:center; gap:5px; font-family:var(--font); }
-    /* 0.251.0: conversation name beside the collapse button. Quiet by default (no border, a hairline
+    /* 0.251.0: conversation name at the start of the bar (beside the drawer button on a phone). Quiet by default (no border, a hairline
        divider in front) so it reads as the page's heading rather than a third button. It shrinks
        before the chips on the right do. Hover shows a soft background and the pencil that says a
        click renames it. Long names end in an ellipsis. */
@@ -9654,7 +9656,6 @@
       .chatpage-main.edit-on > .chatpage-slot > *{ max-width:none; }
       .chatpage-main.edit-on > .chatpage-slot > .transcript{ grid-row:2; grid-column:2;
         min-height:0; overflow-y:auto; border-left:1px solid var(--border); padding-left:12px; }
-      .chatpage-main.edit-on > .chatpage-slot > .bg-strip{ grid-row:3; grid-column:1 / -1; }
       .chatpage-main.edit-on > .chatpage-slot > .attach-bar{ grid-row:4; grid-column:1 / -1; }
       .chatpage-main.edit-on > .chatpage-slot > .model-bar{ grid-row:5; grid-column:1 / -1; }
       .chatpage-main.edit-on > .chatpage-slot > .hud-voice{ grid-row:6; grid-column:1 / -1; }
@@ -9689,14 +9690,14 @@
     .chatpage-slot .attach-bar{ flex:none; }
     /* Màn hẹp: cả hàng tiêu đề phải nằm gọn MỘT dòng. Trước đây tiêu đề "Trò chuyện với Javis"
        xuống bốn dòng và chữ "Thu nhỏ" xuống hai dòng, đẩy khung chat tụt hẳn xuống - chủ repo
-       chụp lại đúng cảnh đó. Nay hàng này nhẹ hẳn: tiêu đề tĩnh và nhãn engine đều đã bỏ, chỉ
-       còn hai nút (rút về icon) và chip project ở mép phải (tự cắt, xem style.css). */
+       chụp lại đúng cảnh đó. Nay hàng này nhẹ hẳn: tiêu đề tĩnh, nhãn engine và nút "Thu nhỏ" về
+       màn Javis đều đã bỏ (nút này bỏ 28/11/2026: bộ não không còn là trang chính, và nó chiếm chỗ
+       khiến nút mục lục dính vào chip project), chỉ còn nút mở ngăn hội thoại, tên cuộc chat và
+       chip project ở mép phải (tự cắt, xem style.css). */
     @media (max-width:860px){
       /* Màn hẹp không đủ chỗ xếp chồng trình sửa + chat → trình sửa chiếm chỗ như cũ. */
       .chatpage-main.edit-on > .chatpage-slot{ display:none; }
       .chatpage-bar{ gap:6px; min-width:0; }
-      .cp-min span{ display:none; }
-      .cp-min{ padding:4px 8px; }
       .cp-side-toggle{ display:inline-flex; align-items:center; padding:4px 8px; }
       .cside-thu-btn{ width:34px; height:34px; top:12px; }
       .chatpage-side .cside-tabs{ padding-right:42px; }
@@ -10007,11 +10008,8 @@
             // Phone only (CSS hides it on a computer): opens the Conversations/Files drawer.
             '<button class="cp-ico-btn cp-side-toggle" type="button" data-i18n-title="cs.cp_side_open" data-i18n-aria="cs.cp_side_open" ' +
               'title="' + esc(window.t("cs.cp_side_open")) + '" aria-label="' + esc(window.t("cs.cp_side_open")) + '">' + ic("panel-left") + '</button>' +
-            // Chữ nằm trong <span> để màn hẹp ẩn được, giữ lại icon. Để chữ trần thì không
-            // có cách nào ẩn mà không mất luôn cả nút.
-            '<button class="cp-ico-btn cp-min" type="button" id="cpMinBtn" data-i18n-title="cs.cp_min_title" data-i18n-aria="cs.cp_min_title" ' +
-              'title="' + esc(window.t("cs.cp_min_title")) + '" aria-label="' + esc(window.t("cs.cp_min_title")) + '">' +
-              ic("chevron-left") + '<span data-i18n="cs.cp_min">' + esc(window.t("cs.cp_min")) + '</span></button>' +
+            // The "Thu nhỏ" button back to the Javis screen is gone (owner 2026-11-28): the rail and the
+            // phone menu already reach every page, and its room lets the TOC button breathe.
             // 0.251.0: the open conversation's name (sessions-ui.js renderTitle draws it).
             '<span class="cp-conv-host"></span>' +
             // Tiêu đề tĩnh "Trò chuyện với Javis" ĐÃ BỎ (chủ repo yêu cầu 01/09). Nó nói
@@ -10069,9 +10067,6 @@
       em.onclick = () => datEditThu(false);
       slot.appendChild(et); slot.appendChild(em);
     }
-    // Đường VỀ. Nút phóng to ở màn Javis nay dẫn thẳng sang trang này (lớp nổi .chat-stage đã
-    // bỏ), nên trang này phải có nút thu nhỏ, nếu không người dùng chỉ còn cách bấm rail.
-    el.querySelector("#cpMinBtn").onclick = () => navigateTo("home");
     // Cuộn xuống đáy + focus ô nhập cho tiện gõ ngay
     const ca = document.getElementById("chatArea"); if (ca) ca.scrollTop = ca.scrollHeight;
     const ci = document.getElementById("chatInput"); if (ci) { try { ci.focus(); } catch (e) {} }
