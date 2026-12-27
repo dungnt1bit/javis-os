@@ -197,7 +197,9 @@ check("the partners group is first in the background load", /UU_TIEN = \["congvi
 //    lazy group "account" (member-agents.js).
 //    2888 (2026-12-27, -4 KB): models-order.js (dragging the cards of the Models page) joined the lazy group "models",
 //    and the colours of a Zalo reply (zalo-style.js) load with the two inbox pages.
-const CEILING = 2888 * 1024;
+//    2891 (2026-12-27, +2.5 KB): the plan usage button beside the bell (plan-limit.js) is on screen from the first
+//    paint on every page, so it is start-up code by nature. The detail panel reuses the composer ring's.
+const CEILING = 2891 * 1024;
 const size = eager.reduce((sum, f) => sum + fs.statSync(path.join(ROOT, "dashboard", f)).size, 0);
 check("start-up JS stays under " + Math.round(CEILING / 1024) + " KB (3,572 KB before 2026-11-23, 3,208 KB after)", size <= CEILING,
   Math.round(size / 1024) + " KB in " + eager.length + " files");

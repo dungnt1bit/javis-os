@@ -122,6 +122,7 @@
   }
 
   function paintRing() {
+    paintTop();
     var btn = $("limitBtn");
     if (!btn) return;
     var c = cur(), on = !!c.brain || apiOn();
@@ -147,6 +148,32 @@
     btn.title = lines.join("\n");
     btn.setAttribute("aria-label", lines.join(", "));
     if (popOpen()) paintPop();
+  }
+
+
+  function topCur() {
+    var c = cur();
+    if (c.brain && c.d && (c.d.five_hour || c.d.seven_day)) return c;
+    var d = data && data.claude;
+    return d && (d.five_hour || d.seven_day) ? { brain: "claude", d: d, het: false } : { brain: "", d: null, het: false };
+  }
+  function topOpen() { var p = $("limTopPop"); return !!(p && !p.hidden); }
+  function closeTop() { var p = $("limTopPop"), b = $("limTopBtn"); if (p) p.hidden = true; if (b) b.setAttribute("aria-expanded", "false"); }
+  function paintTop() {
+    var wrap = $("limTopWrap"), btn = $("limTopBtn"); if (!wrap || !btn) return;
+    var c = topCur(); wrap.hidden = !c.brain; if (!c.brain) { closeTop(); return; }
+    var d = c.d, n = data && data.nguong, pct = d.max || 0;
+    btn.dataset.muc = d.muc || level(pct, n && n.canh_bao, n && n.sat);
+    var fg = btn.querySelector(".lim-fg"); if (fg) fg.setAttribute("stroke-dasharray", Math.max(3, Math.min(100, pct)) + " 100");
+    var txt = $("limTopTxt"); if (txt) { txt.textContent = "";
+      [[d.five_hour, "5h"], [d.seven_day, tw("lim.week")]].forEach(function (x) { if (!x[0]) return;
+        var row = document.createElement("span"), a = document.createElement("b"), r = document.createElement("i");
+        row.className = "lim-top-row"; a.textContent = x[1] + " " + x[0].pct + "%";
+        var reset = x[0].resets_at ? new Date(x[0].resets_at * 1000) : null;
+        r.textContent = reset ? tw("lim.reset_at", { when: reset.toLocaleDateString(LOC(), { weekday: "short" }) + " " + reset.toLocaleTimeString(LOC(), { hour: "2-digit", minute: "2-digit" }) }) : "";
+        row.appendChild(a); row.appendChild(r); txt.appendChild(row); });
+    }
+    btn.title = tw("lim.title"); if (topOpen()) paintPlan($("limTopPop"), c);
   }
 
   function row(w, n) {
@@ -180,8 +207,9 @@
     else pop.innerHTML = "";
     if (PA) PA.mount(pop, ctx());
   }
-  function paintPlan(pop) {
-    var c = cur(), d = c.d, n = data && data.nguong;
+  function paintPlan(pop, c) {
+    c = c || cur();
+    var d = c.d, n = data && data.nguong;
     var meter = d && (d.five_hour || d.seven_day);
     pop.innerHTML = '<div class="lim-head"><span class="lim-h"></span><span class="lim-who"></span></div>' +
       (c.het ? '<div class="lim-het"><p class="lim-het-h"></p><p class="lim-het-r"></p></div>' : "") +
@@ -320,7 +348,21 @@
     if (e.key === "Escape" && popOpen() && !sheetOwns()) { closePop(); var b = $("limitBtn"); if (b) b.focus(); }
   });
 
+  // The header button has its own listeners: it stays on a phone, where the composer ring hands over to the sheet.
+  document.addEventListener("click", function (e) {
+    if (e.target.closest && e.target.closest("#limTopBtn")) {
+      if (topOpen()) closeTop(); else { var p = $("limTopPop"), b = $("limTopBtn"); if (p && b) { p.hidden = false; b.setAttribute("aria-expanded", "true"); paintPlan(p, topCur()); refresh(true, true); } }
+      return;
+    }
+    if (topOpen() && !(e.target.closest && e.target.closest("#limTopPop"))) closeTop();
+  });
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && topOpen()) { closeTop(); var topBtn = $("limTopBtn"); if (topBtn) topBtn.focus(); }
+  });
+
   window.addEventListener("javis:i18n", paintRing);
+  refresh(true);
+  setInterval(function () { if (!document.hidden) refresh(true); }, 120000);
 
   api.setProvider = setProvider;
   api.refresh = function () { return refresh(true); };
